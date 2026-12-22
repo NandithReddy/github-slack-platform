@@ -1,0 +1,51 @@
+{
+  "_comment": "Dev Slack app manifest. Create the app manually at https://api.slack.com/apps (Create New App > From a manifest) in your own workspace. Scopes follow ARCHITECTURE.md §6; channels:join supports the auto-join UX (DECISIONS-NEEDED D-8 = A). Replace REQUEST_URL_BASE with your tunnel URL. Do NOT commit secrets.",
+  "display_information": {
+    "name": "GitHub (dev)",
+    "description": "GitHub notifications and actions in Slack (dev)",
+    "background_color": "#24292f"
+  },
+  "features": {
+    "bot_user": {
+      "display_name": "github-dev",
+      "always_online": true
+    },
+    "slash_commands": [
+      {
+        "command": "/github",
+        "url": "https://REQUEST_URL_BASE/slack/commands",
+        "description": "Subscribe channels and act on GitHub",
+        "usage_hint": "subscribe org/repo [events]",
+        "should_escape": false
+      }
+    ]
+  },
+  "oauth_config": {
+    "redirect_urls": ["https://REQUEST_URL_BASE/slack/oauth/callback"],
+    "scopes": {
+      "bot": [
+        "chat:write",
+        "commands",
+        "links:read",
+        "links:write",
+        "channels:read",
+        "channels:join",
+        "users:read",
+        "im:write"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "request_url": "https://REQUEST_URL_BASE/slack/events",
+      "bot_events": ["link_shared", "app_uninstalled", "app_home_opened", "tokens_revoked"]
+    },
+    "interactivity": {
+      "is_enabled": true,
+      "request_url": "https://REQUEST_URL_BASE/slack/interactions"
+    },
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}

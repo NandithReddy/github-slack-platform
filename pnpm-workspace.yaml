@@ -1,0 +1,7 @@
+packages:
+  - 'packages/*'
+  - 'apps/*'
+
+# esbuild (via vitest/vite) ships a prebuilt binary and needs its install script.
+allowBuilds:
+  esbuild: true

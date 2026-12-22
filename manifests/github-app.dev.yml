@@ -1,0 +1,40 @@
+# Dev GitHub App manifest (ARCHITECTURE.md §6 minimal permissions).
+# Create the app manually: GitHub > Settings > Developer settings > GitHub Apps > New GitHub App,
+# or via the manifest-flow (https://docs.github.com/apps/creating-github-apps/registering-a-github-app/registering-a-github-app-using-url-parameters).
+# Replace REQUEST_URL_BASE with your tunnel URL. Keep the generated private key and webhook
+# secret OUT of git (store in .env, which is gitignored).
+
+name: github-slack-platform-dev
+url: https://REQUEST_URL_BASE
+public: false
+
+hook_attributes:
+  url: https://REQUEST_URL_BASE/github/webhook
+  active: true
+
+redirect_url: https://REQUEST_URL_BASE/github/oauth/callback
+
+# Least-privilege: read everywhere, write only where an action needs it.
+default_permissions:
+  metadata: read
+  pull_requests: write # review/comment/merge via actions (phase 4)
+  issues: write # create/comment (phase 4)
+  checks: read
+  contents: read
+  deployments: write # deploy approvals (phase 5)
+  members: read
+
+default_events:
+  - pull_request
+  - pull_request_review
+  - pull_request_review_comment
+  - issues
+  - issue_comment
+  - check_run
+  - check_suite
+  - workflow_run
+  - deployment
+  - deployment_status
+  - deployment_protection_rule
+  - release
+  - push
