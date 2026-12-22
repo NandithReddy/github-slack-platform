@@ -87,6 +87,9 @@ export function fakeSlack(behavior?: {
     postEphemeral(): Promise<void> {
       return Promise.resolve();
     },
+    openModal(): Promise<void> {
+      return Promise.resolve();
+    },
     joinConversation(channel): Promise<{ alreadyInChannel: boolean }> {
       behavior?.joinConversation?.(channel);
       client.joins.push(channel);

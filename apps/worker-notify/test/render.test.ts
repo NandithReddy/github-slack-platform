@@ -38,6 +38,45 @@ describe('renderPullRequest (state-based)', () => {
     expect(s).toContain('release');
     expect(s).toContain('bug');
   });
+
+  it('adds approve/merge/comment buttons for an open PR when a channel is given', () => {
+    const r = renderPullRequest(state({ type: 'pull_request.opened' }), 'C1');
+    const actions = r.blocks.find(
+      (b): b is { type: string; elements: { action_id: string; value: string }[] } =>
+        typeof b === 'object' && b !== null && (b as { type?: string }).type === 'actions',
+    );
+    expect(actions?.elements.map((e) => e.action_id)).toEqual([
+      'gh_approve',
+      'gh_merge',
+      'gh_comment',
+    ]);
+    // channelId is baked into the button value; the message ts is not (unknown at render time).
+    const value = JSON.parse(actions?.elements[0]?.value ?? '{}') as Record<string, unknown>;
+    expect(value).toMatchObject({ repo: 'acme/web', prNumber: 42, channelId: 'C1' });
+    expect(value['messageTs']).toBeUndefined();
+  });
+
+  it('omits merge on a draft and shows only comment', () => {
+    const r = renderPullRequest(state({ type: 'pull_request.opened', draft: true }), 'C1');
+    const actions = r.blocks.find(
+      (b): b is { type: string; elements: { action_id: string }[] } =>
+        typeof b === 'object' && b !== null && (b as { type?: string }).type === 'actions',
+    );
+    expect(actions?.elements.map((e) => e.action_id)).toEqual(['gh_comment']);
+  });
+
+  it('shows no buttons on a merged PR', () => {
+    const r = renderPullRequest(
+      state({ type: 'pull_request.closed', merged: true, mergedAt: '2026-01-02T00:00:00Z' }),
+      'C1',
+    );
+    expect(r.blocks.some((b) => (b as { type?: string }).type === 'actions')).toBe(false);
+  });
+
+  it('omits buttons entirely when no channel is given', () => {
+    const r = renderPullRequest(state({ type: 'pull_request.opened' }));
+    expect(r.blocks.some((b) => (b as { type?: string }).type === 'actions')).toBe(false);
+  });
 });
 
 describe('renderReply', () => {

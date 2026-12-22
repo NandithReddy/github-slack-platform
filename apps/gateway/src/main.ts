@@ -3,10 +3,16 @@ import { createLogger } from '@ghsp/observability';
 import {
   createDynamoClient,
   createS3Client,
+  createKmsClient,
   createIdempotencyStore,
   createRawPayloadStore,
+  createPgPool,
+  createVault,
+  withTenant,
+  findTenantBySlackTeam,
 } from '@ghsp/store';
 import { createSqsClient, resolveQueueUrls, createQueueProducer, type SqsLike } from '@ghsp/queue';
+import { createSlackClient } from '@ghsp/slack-client';
 import { createGatewayServer } from './server.js';
 import type { GatewayDeps } from './deps.js';
 
@@ -29,6 +35,35 @@ async function main(): Promise<void> {
 
   const sqs = createSqsClient(aws);
   const urls = await resolveQueueUrls(sqs);
+  const pool = createPgPool({ connectionString: config.DATABASE_URL });
+  const vault = createVault({ kms: createKmsClient(aws), keyId: config.KMS_TOKEN_KEY_ID });
+
+  // S1-1 modal fast path: resolve a workspace's bot token on demand (cached) and open modals.
+  const botTokenCache = new Map<string, string>();
+  const resolveBotToken = async (teamId: string): Promise<string | undefined> => {
+    const cached = botTokenCache.get(teamId);
+    if (cached) return cached;
+    const tenant = await findTenantBySlackTeam(pool, teamId);
+    if (!tenant) return undefined;
+    const row = await withTenant(pool, tenant.tenant_id, (c) =>
+      c
+        .query<{
+          bot_token_cipher: string;
+        }>('SELECT bot_token_cipher FROM slack_installation WHERE tenant_id = $1 LIMIT 1', [
+          tenant.tenant_id,
+        ])
+        .then((r) => r.rows[0]),
+    );
+    if (!row) return undefined;
+    const token = await vault.decrypt(row.bot_token_cipher);
+    botTokenCache.set(teamId, token);
+    return token;
+  };
+  const openModal = (
+    token: string,
+    triggerId: string,
+    view: Record<string, unknown>,
+  ): Promise<void> => createSlackClient({ token, fetch: nodeFetch }).openModal(triggerId, view);
 
   const deps: GatewayDeps = {
     idempotency: createIdempotencyStore({
@@ -45,6 +80,8 @@ async function main(): Promise<void> {
       githubWebhookSecret: config.GITHUB_WEBHOOK_SECRET,
     },
     logger,
+    resolveBotToken,
+    openModal,
   };
 
   const port = Number(process.env['PORT'] ?? 8080);
@@ -52,6 +89,25 @@ async function main(): Promise<void> {
     logger.info({ port }, 'gateway listening');
   });
 }
+
+/** Node's global fetch, adapted to the Slack client's minimal fetch shape. */
+const nodeFetch = async (
+  url: string,
+  init: { method: string; headers: Record<string, string>; body?: string },
+): Promise<{
+  status: number;
+  headers: { get(n: string): string | null };
+  json(): Promise<unknown>;
+}> => {
+  const requestInit: RequestInit = { method: init.method, headers: init.headers };
+  if (init.body !== undefined) requestInit.body = init.body;
+  const res = await fetch(url, requestInit);
+  return {
+    status: res.status,
+    headers: { get: (n) => res.headers.get(n) },
+    json: () => res.json(),
+  };
+};
 
 main().catch((err: unknown) => {
   // eslint-disable-next-line no-console

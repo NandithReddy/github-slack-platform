@@ -16,4 +16,14 @@ export interface GatewayDeps {
   logger: Logger;
   /** Injectable clock for deterministic timestamp tests. */
   now?: (() => number) | undefined;
+  /**
+   * Resolve a Slack workspace's bot token (S1-1 modal fast path). Optional: when either this or
+   * `openModal` is absent, the gateway falls back to enqueuing the interaction instead of opening a
+   * modal synchronously.
+   */
+  resolveBotToken?: ((teamId: string) => Promise<string | undefined>) | undefined;
+  /** Open a Slack modal via `views.open` using the given bot token (S1-1 modal fast path). */
+  openModal?:
+    | ((token: string, triggerId: string, view: Record<string, unknown>) => Promise<void>)
+    | undefined;
 }

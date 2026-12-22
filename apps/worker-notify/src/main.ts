@@ -17,19 +17,13 @@ import {
   createThreadMapStore,
   createVault,
   withTenant,
-  findTenantBySlackTeam,
   listMatchingSubscriptions,
-  createSubscription,
-  deleteSubscription,
-  listSubscriptions,
   type Vault,
 } from '@ghsp/store';
 import { createSlackClient, type SlackClient } from '@ghsp/slack-client';
 import type { Pool } from 'pg';
 import { handleNotification } from './notify.js';
-import { handleCommand, parseSlashCommand } from './command.js';
 import type { NotifyDeps } from './deps.js';
-import type { CommandDeps } from './command.js';
 
 interface QueueMessage {
   envelope: unknown;
@@ -60,10 +54,6 @@ async function main(): Promise<void> {
   const slackCache = new Map<string, SlackClient>();
   const slackFor = async (tenantId: string): Promise<SlackClient> =>
     getSlackForTenant(tenantId, pool, vault, slackCache);
-  // response_url replies need no token, so a tokenless client suffices.
-  const responder = createSlackClient({ token: '', fetch: nodeFetch });
-  const postResponse = (url: string, text: string): Promise<void> =>
-    responder.replyViaResponseUrl(url, { text, responseType: 'ephemeral' });
 
   const notifyDeps: NotifyDeps = {
     listSubscriptions: (tenantId, repo, eventType) =>
@@ -77,34 +67,10 @@ async function main(): Promise<void> {
     logger,
   };
 
-  const commandDeps: CommandDeps = {
-    resolveTenant: (teamId) => findTenantBySlackTeam(pool, teamId).then((t) => t?.tenant_id),
-    createSubscription: (tenantId, input) =>
-      withTenant(pool, tenantId, (c) =>
-        createSubscription(c, { tenantId, ...input }).then(() => undefined),
-      ),
-    deleteSubscription: (tenantId, input) =>
-      withTenant(pool, tenantId, (c) => deleteSubscription(c, input)),
-    listChannelSubscriptions: (tenantId, channelId) =>
-      withTenant(pool, tenantId, (c) =>
-        listSubscriptions(c, channelId).then((rows) =>
-          rows.map((r) => ({ repo: r.repo, event_types: r.event_types })),
-        ),
-      ),
-    slackFor,
-    postResponse,
-    logger,
-  };
-
-  logger.info({ queues: ['notification', 'interactive'] }, 'worker-notify listening');
-  await Promise.all([
-    pollLoop(sqs, urls.notification, logger, (m) =>
-      dispatch(m, s3, config.S3_RAW_PAYLOAD_BUCKET, notifyDeps, commandDeps, logger),
-    ),
-    pollLoop(sqs, urls.interactive, logger, (m) =>
-      dispatch(m, s3, config.S3_RAW_PAYLOAD_BUCKET, notifyDeps, commandDeps, logger),
-    ),
-  ]);
+  logger.info({ queues: ['notification'] }, 'worker-notify listening');
+  await pollLoop(sqs, urls.notification, logger, (m) =>
+    dispatch(m, s3, config.S3_RAW_PAYLOAD_BUCKET, notifyDeps, logger),
+  );
 }
 
 /** One message's work. Returns a requeue delay (seconds) when rate-limited, else `undefined`. */
@@ -113,16 +79,10 @@ async function dispatch(
   s3: ReturnType<typeof createS3Client>,
   bucket: string,
   notifyDeps: NotifyDeps,
-  commandDeps: CommandDeps,
   logger: Logger,
 ): Promise<number | undefined> {
   const envelope = parseEnvelope(message.envelope);
   const body = await loadBody(message, s3, bucket);
-
-  if (envelope.source === 'slack' && envelope.type === 'slack.command') {
-    await handleCommand(parseSlashCommand(new URLSearchParams(body)), commandDeps);
-    return undefined;
-  }
 
   if (envelope.source === 'github') {
     const payload = JSON.parse(body) as Record<string, unknown>;

@@ -1,4 +1,4 @@
-import { buildEnvelope } from '@ghsp/core';
+import { buildEnvelope, ACTION_IDS, decodeActionTarget, buildCommentModalView } from '@ghsp/core';
 import { newRequestId } from '@ghsp/observability';
 import { verifySlack } from '../verify/slack.js';
 import { json, type HttpRequest, type HttpResponse } from '../http.js';
@@ -6,12 +6,15 @@ import type { GatewayDeps } from '../deps.js';
 import { obj, str } from '../payload.js';
 
 /**
- * Reserved synchronous fast-path seam (REVIEW S1-1). An interaction that must open a modal will,
- * in phase 4, call Slack `views.open` with the `trigger_id` synchronously here BEFORE enqueue,
- * because trigger_ids expire ~3s after the interaction. Phase 1 opens no modals.
+ * Does this interaction need a modal opened synchronously (REVIEW S1-1)? True for the "Comment"
+ * button: `trigger_id`s expire ~3s after the interaction, so `views.open` cannot wait for a worker.
+ * This is the one deliberate exception to ack-first (ARCHITECTURE §4, ADR 0009).
  */
-export function interactionNeedsModal(_payload: Record<string, unknown>): boolean {
-  return false;
+export function interactionNeedsModal(payload: Record<string, unknown>): boolean {
+  if (str(payload['type']) !== 'block_actions') return false;
+  const actions = payload['actions'];
+  const first = Array.isArray(actions) ? obj(actions[0]) : undefined;
+  return str(first?.['action_id']) === ACTION_IDS.comment;
 }
 
 export async function handleSlackInteractions(
@@ -39,10 +42,13 @@ export async function handleSlackInteractions(
     return json(400, { error: 'invalid_json' });
   }
 
-  if (interactionNeedsModal(payload)) {
-    // phase 4: synchronous views.open(trigger_id) goes here, before enqueue.
+  // S1-1 fast path: open the Comment modal synchronously and do NOT enqueue. The modal's
+  // submission arrives later as a separate `view_submission` interaction, handled below.
+  if (interactionNeedsModal(payload) && deps.openModal && deps.resolveBotToken) {
+    return openCommentModal(payload, deps);
   }
 
+  const type = str(payload['type']);
   const triggerId = str(payload['trigger_id']) ?? '';
   const teamId = str(obj(payload['team'])?.['id']) ?? 'unknown';
   const requestId = newRequestId();
@@ -75,5 +81,31 @@ export async function handleSlackInteractions(
     return json(500, { error: 'enqueue_failed' });
   }
 
+  // A `view_submission` must be acked with an empty 200 body to close the modal; anything else
+  // would be read by Slack as a response_action.
+  if (type === 'view_submission') return { status: 200, body: '' };
   return json(200, { ok: true });
+}
+
+/** Resolve the bot token, open the Comment modal, and ack. Never enqueues. */
+async function openCommentModal(
+  payload: Record<string, unknown>,
+  deps: GatewayDeps,
+): Promise<HttpResponse> {
+  const triggerId = str(payload['trigger_id']) ?? '';
+  const teamId = str(obj(payload['team'])?.['id']) ?? '';
+  const actions = payload['actions'];
+  const first = Array.isArray(actions) ? obj(actions[0]) : undefined;
+  const target = decodeActionTarget(str(first?.['value']) ?? '');
+
+  if (triggerId && target && deps.resolveBotToken && deps.openModal) {
+    try {
+      const token = await deps.resolveBotToken(teamId);
+      if (token) await deps.openModal(token, triggerId, buildCommentModalView(target));
+    } catch (err) {
+      deps.logger.error({ err }, 'views.open failed');
+    }
+  }
+  // Ack regardless: the trigger_id is single-use and Slack needs a fast 200.
+  return json(200, {});
 }

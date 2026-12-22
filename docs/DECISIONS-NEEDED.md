@@ -107,7 +107,13 @@ When `/github subscribe` runs in a channel the bot isn't in:
 Architecture default is **block** (ephemeral "connect GitHub" prompt).
 - **My recommendation:** keep **block** — it preserves the "act as the human who clicked"
   security property and GitHub's own audit trail.
-- **Decision (confirm default?):**
+- **Decision:** **Block + connect prompt** (2026-12-22). An unlinked user's action is refused with
+  an ephemeral "connect GitHub" link and the refusal is audit-logged; no bot-authored actions. Every
+  action runs as the linked user's GitHub OAuth token so GitHub's permissions + audit apply.
+  _Also for phase 4:_ build the full interaction surface — direct buttons (approve/merge/re-run)
+  **and** the Comment **modal**, which implements the REVIEW S1-1 synchronous `views.open` fast path
+  in the gateway (open with `trigger_id` before enqueue; process the submission in `worker-actions`).
+- **Implemented:** phase 4 — ADR 0009, [validation](validation/phase-4.md).
 
 ---
 

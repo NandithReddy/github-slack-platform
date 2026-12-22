@@ -77,3 +77,11 @@ export function slackJsonHeaders(body: Buffer, ts: string): Record<string, strin
     'x-slack-signature': signSlack(SLACK_SECRET, ts, body),
   };
 }
+
+export function slackFormHeaders(body: Buffer, ts: string): Record<string, string> {
+  return {
+    'content-type': 'application/x-www-form-urlencoded',
+    'x-slack-request-timestamp': ts,
+    'x-slack-signature': signSlack(SLACK_SECRET, ts, body),
+  };
+}

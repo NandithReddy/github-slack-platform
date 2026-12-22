@@ -99,7 +99,7 @@ async function deliverToChannel(
       return;
     }
 
-    const rendered = renderPullRequest(pr);
+    const rendered = renderPullRequest(pr, key.channelId);
     const posted = await withMembership(slack, key.channelId, () =>
       slack.postMessage({ channel: key.channelId, text: rendered.text, blocks: rendered.blocks }),
     );
@@ -132,7 +132,7 @@ async function updateParent(
     return;
   }
 
-  const rendered = renderPullRequest(pr);
+  const rendered = renderPullRequest(pr, key.channelId);
   const updated = await withMembership(slack, key.channelId, () =>
     slack.update({ channel: key.channelId, ts, text: rendered.text, blocks: rendered.blocks }),
   );

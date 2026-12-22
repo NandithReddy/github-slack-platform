@@ -69,6 +69,22 @@ Date: 2026-12-22.
 | I7 | GitHub token overuse / refetch leak | Refetch burns the installation budget; token mishandled | Prefer webhook payload; conditional `If-None-Match` GETs (304 free on primary limit, RESEARCH §8); token minted on demand, cached, treated opaque, never logged — ADR 0008 | Done + tested |
 | E4 | **Elevation**: posting to channels the bot shouldn't | Posting to a private channel without authorization | Bot self-joins **public** channels only (`channels:join`); private channels need a human `/invite` — never auto-joined (RESEARCH §9, S2-4) — ADR 0008 | Done + tested |
 
+## Phase 4 — actions (`worker-actions`)
+
+Scope added: `worker-actions` (Slack buttons/modals → GitHub mutations, plus the `/github` commands
+moved from `worker-notify`) and the gateway's synchronous modal fast path. New assets: the decrypted
+**user** GitHub token held in memory per call, the `policy` table, the `audit_log`, and the
+`trigger_id` on the request path. Date: 2026-12-22.
+
+| # | Threat | Vector | Mitigation (phase 4) | Status |
+| --- | --- | --- | --- | --- |
+| E5 | **Elevation**: acting with more authority than the user has | A user drives a mutation on a repo they cannot touch, or the bot's authority is used instead of theirs | Every mutation uses the **linked user's own** GitHub token (D-9); the bot token is never a mutation fallback; GitHub enforces repo permissions (403 surfaced) — ADR 0009 | Done + tested |
+| E6 | **Elevation**: unlinked or out-of-policy action | An unlinked user clicks a button; or an action hits a repo/action a tenant disallows | Unlinked = **refused** + connect prompt, no GitHub call; per-tenant `policy` (RLS-scoped) enforced when set — ADR 0009 | Done + tested |
+| R2 | **Repudiation**: no record of who did what | A mutation happens with no attributable trail | Append-only `audit_log` row per **attempt** (allowed/refused/error) with actor, action, target, `request_id` — ADR 0009 | Done + tested |
+| S3 | **Spoofing/forgery** of an interaction | A forged `block_actions`/`view_submission` POST drives an action | Slack signature verified at the gateway (Phase 1) before any enqueue or modal open; target decoded from a validated `value`/`private_metadata` | Done + tested |
+| T4 | **Tampering** via the modal round trip | The action target is altered between button and submission | Target travels in the button `value` / modal `private_metadata`, re-validated (`repo` shape, numeric ids) on decode; message `ts` is taken from the signed interaction payload, not the client-supplied value — ADR 0009 | Done + tested |
+| D5 | **DoS**/self-inflicted: `trigger_id` fast path on the request path | A slow `views.open` ties up the gateway inside the 3-second budget | Exactly **one** Slack call on the request path, then ack; failure is logged and still acked; everything else stays ack-first — ADR 0009 (S1-1) | Done (watch latency) |
+
 ## Residual / follow-ups
 
 - **Per-tenant fairness and rate limiting** (REVIEW S2-1), **coalescing** of rapid events, and the
@@ -82,4 +98,11 @@ Date: 2026-12-22.
   locally only; add Postgres + LocalStack service containers to CI.
 - **Slack `event_id` stability across retries** not vendor-documented (RESEARCH §3): dedupe still
   keyed on `event_id`; state-based rendering keeps any slip harmless.
+- **Audit tamper-evidence** (REVIEW S3-4): `audit_log` is append-only but not yet hash-chained;
+  deferred to phase 7.
+- **Action message-update race** (ADR 0009): the courtesy `chat.update` after an action can briefly
+  race the authoritative webhook re-render; the state-version guard (S1-4) makes the final state
+  correct, so the window is cosmetic.
+- **Modal fast-path latency** (S1-1): the gateway's synchronous `views.open` must stay a single
+  call inside the 3-second budget; measured in validation, revisit if a token fetch slows it.
 - **TLS, WAF, network isolation**: deployment concerns (ARCHITECTURE §10), out of local scope.

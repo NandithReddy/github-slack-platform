@@ -69,9 +69,49 @@ importers:
       '@ghsp/queue':
         specifier: workspace:*
         version: link:../../packages/queue
+      '@ghsp/slack-client':
+        specifier: workspace:*
+        version: link:../../packages/slack-client
       '@ghsp/store':
         specifier: workspace:*
         version: link:../../packages/store
+
+  apps/worker-actions:
+    dependencies:
+      '@aws-sdk/client-s3':
+        specifier: 3.1195.0
+        version: 3.1195.0
+      '@aws-sdk/client-sqs':
+        specifier: 3.1195.0
+        version: 3.1195.0
+      '@ghsp/config':
+        specifier: workspace:*
+        version: link:../../packages/config
+      '@ghsp/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@ghsp/github-client':
+        specifier: workspace:*
+        version: link:../../packages/github-client
+      '@ghsp/observability':
+        specifier: workspace:*
+        version: link:../../packages/observability
+      '@ghsp/queue':
+        specifier: workspace:*
+        version: link:../../packages/queue
+      '@ghsp/slack-client':
+        specifier: workspace:*
+        version: link:../../packages/slack-client
+      '@ghsp/store':
+        specifier: workspace:*
+        version: link:../../packages/store
+      pg:
+        specifier: 8.13.1
+        version: 8.13.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.11.10
+        version: 8.11.10
 
   apps/worker-notify:
     dependencies:

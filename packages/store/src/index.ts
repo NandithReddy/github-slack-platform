@@ -6,4 +6,6 @@ export * from './migrations.js';
 export * from './repos.js';
 export * from './subscriptions.js';
 export * from './thread-map.js';
+export * from './policy.js';
+export * from './audit.js';
 export * from './vault.js';

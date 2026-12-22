@@ -131,8 +131,30 @@ CREATE POLICY sub_isolation ON subscription
   WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
 `;
 
+// Phase 4: per-tenant action policy (allowed repos/actions) + audit columns for action outcomes.
+const POLICY_AND_AUDIT = `
+CREATE TABLE IF NOT EXISTS policy (
+  tenant_id       uuid PRIMARY KEY REFERENCES tenant(tenant_id) ON DELETE CASCADE,
+  allowed_repos   text[] NOT NULL DEFAULT '{}',
+  allowed_actions text[] NOT NULL DEFAULT '{}',
+  updated_at      timestamptz NOT NULL DEFAULT now()
+);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON policy TO ghsp_app;
+
+ALTER TABLE policy ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS policy_isolation ON policy;
+CREATE POLICY policy_isolation ON policy
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS request_id text;
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS outcome text;
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { id: '0001_core_tables', sql: CORE_TABLES },
   { id: '0002_rls', sql: RLS },
   { id: '0003_subscriptions', sql: SUBSCRIPTIONS },
+  { id: '0004_policy_and_audit', sql: POLICY_AND_AUDIT },
 ];

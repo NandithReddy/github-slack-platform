@@ -80,6 +80,8 @@ export interface SlackClient {
   }): Promise<void>;
   /** Join a public channel. Returns whether the bot was already a member. Throws on private. */
   joinConversation(channel: string): Promise<{ alreadyInChannel: boolean }>;
+  /** Open a modal with a `trigger_id` (views.open). Used on the gateway's S1-1 fast path. */
+  openModal(triggerId: string, view: Record<string, unknown>): Promise<void>;
   /** Reply to a slash-command / interaction via its `response_url` (no bot token needed). */
   replyViaResponseUrl(
     responseUrl: string,
@@ -156,6 +158,10 @@ export function createSlackClient(opts: {
       const data = await call('conversations.join', { channel });
       const warning = typeof data['warning'] === 'string' ? data['warning'] : '';
       return { alreadyInChannel: warning.includes('already_in_channel') };
+    },
+
+    async openModal(triggerId, view) {
+      await call('views.open', { trigger_id: triggerId, view });
     },
 
     async replyViaResponseUrl(responseUrl, input) {

@@ -18,6 +18,7 @@
     "@ghsp/core": "workspace:*",
     "@ghsp/observability": "workspace:*",
     "@ghsp/queue": "workspace:*",
+    "@ghsp/slack-client": "workspace:*",
     "@ghsp/store": "workspace:*"
   }
 }

@@ -119,7 +119,7 @@ stores.
 | Gateway | Signature verification, idempotency check, tenant lookup, enqueue, return `200` | Request rate |
 | Queues | Interactive, notification and bulk priority queues with dead-letter queues; per-resource ordering | Managed by SQS |
 | Notify worker | GitHub event to Slack message: subscriptions, filters, rendering, threading, coalescing | Queue depth and message age |
-| Actions worker | Slack action to GitHub call: identity, policy, audit, modals, deploy approvals | Queue depth (interactive queue) |
+| Actions worker | All Slack-inbound processing: `/github` slash commands, action buttons and modals to GitHub calls (identity, policy, audit), deploy approvals — sole consumer of the interactive queue | Queue depth (interactive queue) |
 | Unfurl worker | Link previews for GitHub URLs | Queue depth |
 | Admin API and UI | Installs, subscriptions, policy, audit export | Request rate (low) |
 | Scheduler | Webhook redelivery, token refresh, uninstall cleanup, synthetic checks | Fixed |

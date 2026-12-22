@@ -87,6 +87,17 @@ describe('slack client', () => {
     expect(isMembershipError(err)).toBe(true);
   });
 
+  it('openModal calls views.open with the trigger_id and view', async () => {
+    const fetch = fakeFetch([response(200, { ok: true })]);
+    const client = createSlackClient({ token: 'xoxb-x', fetch });
+    await client.openModal('trig-1', { type: 'modal', callback_id: 'cb' });
+    expect(fetch.calls[0]?.url).toBe('https://slack.com/api/views.open');
+    expect(fetch.calls[0]?.body).toMatchObject({
+      trigger_id: 'trig-1',
+      view: { callback_id: 'cb' },
+    });
+  });
+
   it('replyViaResponseUrl posts to the given url', async () => {
     const fetch = fakeFetch([response(200, 'ok')]);
     const client = createSlackClient({ token: 'xoxb-x', fetch });
