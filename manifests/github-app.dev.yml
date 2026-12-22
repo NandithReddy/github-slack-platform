@@ -6,7 +6,8 @@
 
 name: github-slack-platform-dev
 url: https://REQUEST_URL_BASE
-public: false
+# public: true so the App can be installed across organizations (distributed, D-3 = B).
+public: true
 
 hook_attributes:
   url: https://REQUEST_URL_BASE/github/webhook

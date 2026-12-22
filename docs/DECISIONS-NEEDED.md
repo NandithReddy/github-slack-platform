@@ -52,28 +52,34 @@ Internal (single-workspace) app first, or public distribution (eventual Marketpl
   **B** better demonstrates the design — and the design already avoids reading channel history, so
   the limit doesn't bite. Choose **A** only if you'd rather keep it simple. Either way we **must
   not** add features that page channel history.
-- **Decision:**
+- **Decision:** **B — distributed** (2026-12-22). Build the multi-tenant OAuth install flow
+  (per-workspace tokens); GitHub App set `public: true`. Constraint accepted: no feature may page
+  channel history (RESEARCH §4a). Apps are registered in the owner's own accounts as dev instances.
 
 ### D-4. Data residency / compliance beyond SOC 2 — [§12]
 - **Option A (recommended for personal project):** None beyond the SOC-2-aligned controls already
   in §6. No specific residency region.
 - **Option B:** Name a regime (GDPR data-subject flows, region pinning, etc.).
 - **My recommendation:** **A** for now; it's a demo on personal accounts.
-- **Decision:**
+- **Decision:** **GDPR + CCPA/CPRA as built features** (per-tenant/user data export + right-to-erasure,
+  extending the uninstall purge) and a **region/data-residency config seam** (documented now, exercised
+  when cloud is provisioned); controls documented. **HIPAA dropped** — no PHI in a GitHub–Slack tool,
+  and it needs BAAs/a legal program code cannot deliver. No compliance *certification* is claimed. (2026-12-22)
 
 ### D-5. Message retention: content or metadata only — [§12]
 Architecture default is **metadata only**.
 - **My recommendation:** keep the **metadata-only** default (store IDs/`ts`, not message bodies);
   it's also the cheaper and lower-risk choice and aligns with RESEARCH §4a (we don't re-read
   Slack).
-- **Decision (confirm default?):**
+- **Decision (confirm default?):** **Confirmed — metadata only** (store IDs/`ts`, never message bodies). (2026-12-22)
 
 ### D-6. Slack OAuth token rotation — [NEW, RESEARCH O-5]
 Enable Slack refresh-token rotation (more secure, more moving parts) or use long-lived bot
 tokens?
 - **My recommendation:** For a personal project, **long-lived bot tokens** (simpler); revisit if
   going to Marketplace. Low stakes.
-- **Decision:**
+- **Decision:** **Long-lived bot tokens** for now; revisit refresh-token rotation before any
+  Marketplace listing. (2026-12-22)
 
 ---
 
