@@ -1,8 +1,11 @@
-# Threat model — ingestion edge (phase 1)
+# Threat model
+
+STRIDE-style, expanded per phase; full threat-model review is phase 7 (ARCHITECTURE §11).
+Date: 2026-12-22.
+
+## Phase 1 — ingestion edge
 
 Scope: the `gateway` ingestion path (Slack + GitHub → verify → idempotency → persist → enqueue).
-STRIDE-style first pass, focused on the edge. Expanded per phase; full threat-model review is
-phase 7 (ARCHITECTURE §11). Date: 2026-12-22.
 
 ## Assets
 
@@ -32,11 +35,33 @@ phase 7 (ARCHITECTURE §11). Date: 2026-12-22.
 | E1 | **Elevation** via idempotency bypass | Force reprocessing | Conditional put keyed on delivery id; TTL 7 days; `thread_map` is the durable guard (phase 3). | Done (delivery layer) |
 | E2 | Secret handling | Secret in env dump / source | Secrets via `@ghsp/config` per environment; `.env` gitignored; gitleaks in CI; `*.pem` ignored. | Done |
 
+## Phase 2 — install, tenancy, token vault
+
+Scope added: `admin-api` (Slack/GitHub OAuth install, user linking, GDPR/CCPA admin, uninstall) and
+the `store` tenancy + token vault. New assets: third-party tokens at rest (Slack bot, GitHub user),
+the install `state` secret, the KMS token key, and cross-tenant row isolation. Date: 2026-12-22.
+
+| # | Threat | Vector | Mitigation (phase 2) | Status |
+| --- | --- | --- | --- | --- |
+| S3 | **Spoofing** the install callback | Forge/replay the OAuth `state` to bind an attacker's workspace to a victim's GitHub org | HMAC-signed `state` with `purpose` + `tenantId` claims, constant-time verify, 10-min expiry, random nonce; purpose-mismatch and tamper fail closed (`400`) — ADR 0005 | Done + tested |
+| I3 | **Information disclosure** cross-tenant | A query omits `tenant_id`, or a pooled connection carries a prior tenant's context | Postgres RLS on all tenant tables via non-owner `ghsp_app` role; `app.tenant_id` set `LOCAL` per txn; pooling-leak proven with `max:1` (S2-3) — ADR 0005 | Done + tested |
+| I4 | Token theft at rest | DB read exposes `xoxb-`/`gho-` tokens | KMS envelope encryption (per-record AES-256-GCM data key, wrapped by KMS, plaintext key zeroed); exports return `has_*_token` booleans, not ciphertext — ADR 0006 | Done + tested |
+| I5 | Token leak via export/logs | GDPR export or a log line emits a token | Export is metadata-only (no ciphertext, no plaintext); observability redactor masks token shapes (Phase 0) | Done + tested |
+| E3 | **Elevation** via admin/uninstall endpoints | Unauthenticated erase/export/teardown | Constant-time bearer check (`ADMIN_API_TOKEN`) on all `/admin` and `/internal/uninstall` routes; `401` without it | Done + tested |
+| R2 | **Repudiation** of install/erase actions | — | `audit_log` table in place; install/erase log with `tenant_id`. Full audit wiring = phase 4 | Partial |
+| T2 | **Tampering** to skip RLS | Run tenant queries as table owner (owner bypasses RLS) | Tenant path drops to non-owner `ghsp_app`; owner role used only for install/migrations/admin | Done + tested |
+
+**Right-to-erasure (D-4):** `purgeTenant` (cascade + explicit `audit_log`) serves uninstall
+(`app_uninstalled`/`installation.deleted`, S2-7) and GDPR/CCPA erasure through one code path.
+
 ## Residual / follow-ups
 
 - **Per-tenant fairness and rate limiting** (REVIEW S2-1): phase 6.
-- **Tenant resolution + RLS** (phase 2): phase 1 uses `tenant_id = null`.
-- **`app_uninstalled` / `installation.deleted` purge** (S2-7): phase 2.
+- **Gateway → admin-api uninstall wiring**: endpoints exist and are tested; connect the Phase 1
+  ingestion seam to them (or the worker) so teardown is end-to-end (phase 3).
+- **Residency enforcement** (D-4): only a seam today; region-aware routing/storage deferred.
+- **CI integration coverage**: RLS/vault/export proven locally only; add Postgres + LocalStack
+  service containers to CI.
 - **Slack `event_id` stability across retries** not vendor-documented (RESEARCH §3): dedupe still
   keyed on `event_id`; state-based rendering keeps any slip harmless.
 - **TLS, WAF, network isolation**: deployment concerns (ARCHITECTURE §10), out of local scope.

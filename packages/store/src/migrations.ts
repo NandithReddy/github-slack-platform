@@ -1,0 +1,112 @@
+/**
+ * Forward-only migrations (ARCHITECTURE §5: "forward-only migrations; expand, backfill, contract").
+ * SQL is embedded as strings so nothing has to be copied into `dist` at build time. Never edit a
+ * shipped migration — add a new one.
+ */
+export interface Migration {
+  id: string;
+  sql: string;
+}
+
+const CORE_TABLES = `
+CREATE TABLE IF NOT EXISTS tenant (
+  tenant_id     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  slack_team_id text UNIQUE NOT NULL,
+  enterprise_id text,
+  plan          text NOT NULL DEFAULT 'free',
+  status        text NOT NULL DEFAULT 'active',
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS slack_installation (
+  tenant_id        uuid NOT NULL REFERENCES tenant(tenant_id) ON DELETE CASCADE,
+  team_id          text NOT NULL,
+  enterprise_id    text,
+  bot_user_id      text,
+  bot_token_cipher text NOT NULL,
+  scopes           text[] NOT NULL DEFAULT '{}',
+  installed_at     timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, team_id)
+);
+
+CREATE TABLE IF NOT EXISTS github_installation (
+  installation_id bigint PRIMARY KEY,
+  tenant_id       uuid NOT NULL REFERENCES tenant(tenant_id) ON DELETE CASCADE,
+  org_login       text NOT NULL,
+  repo_selection  text,
+  suspended_at    timestamptz,
+  linked_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS github_installation_tenant_idx ON github_installation(tenant_id);
+
+CREATE TABLE IF NOT EXISTS user_link (
+  tenant_id         uuid NOT NULL REFERENCES tenant(tenant_id) ON DELETE CASCADE,
+  slack_user_id     text NOT NULL,
+  github_user_id    bigint,
+  github_login      text,
+  user_token_cipher text NOT NULL,
+  linked_at         timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, slack_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id        bigserial PRIMARY KEY,
+  tenant_id uuid NOT NULL,
+  actor     text,
+  action    text NOT NULL,
+  target    text,
+  at        timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS audit_log_tenant_idx ON audit_log(tenant_id);
+`;
+
+// RLS enforced for a non-owner role (ghsp_app). The admin/owner connection bypasses RLS for
+// install and migrations; tenant-scoped reads SET LOCAL ROLE ghsp_app so policies apply (S2-3).
+const RLS = `
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ghsp_app') THEN
+    CREATE ROLE ghsp_app NOLOGIN;
+  END IF;
+END $$;
+
+GRANT USAGE ON SCHEMA public TO ghsp_app;
+GRANT SELECT, INSERT, UPDATE, DELETE
+  ON tenant, slack_installation, github_installation, user_link, audit_log TO ghsp_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ghsp_app;
+
+ALTER TABLE tenant ENABLE ROW LEVEL SECURITY;
+ALTER TABLE slack_installation ENABLE ROW LEVEL SECURITY;
+ALTER TABLE github_installation ENABLE ROW LEVEL SECURITY;
+ALTER TABLE user_link ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS tenant_isolation ON tenant;
+CREATE POLICY tenant_isolation ON tenant
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+
+DROP POLICY IF EXISTS si_isolation ON slack_installation;
+CREATE POLICY si_isolation ON slack_installation
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+
+DROP POLICY IF EXISTS gi_isolation ON github_installation;
+CREATE POLICY gi_isolation ON github_installation
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+
+DROP POLICY IF EXISTS ul_isolation ON user_link;
+CREATE POLICY ul_isolation ON user_link
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+
+DROP POLICY IF EXISTS al_isolation ON audit_log;
+CREATE POLICY al_isolation ON audit_log
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+`;
+
+export const MIGRATIONS: readonly Migration[] = [
+  { id: '0001_core_tables', sql: CORE_TABLES },
+  { id: '0002_rls', sql: RLS },
+];

@@ -42,10 +42,18 @@ export const EnvSchema = z.object({
 
   // GitHub app (per-environment; optional until install/ingestion phases)
   GITHUB_APP_ID: z.string().optional(),
+  GITHUB_APP_SLUG: z.string().optional(),
   GITHUB_WEBHOOK_SECRET: z.string().optional(),
   GITHUB_APP_PRIVATE_KEY: z.string().optional(),
   GITHUB_OAUTH_CLIENT_ID: z.string().optional(),
   GITHUB_OAUTH_CLIENT_SECRET: z.string().optional(),
+
+  // Install/admin service (admin-api; optional until install phase)
+  PUBLIC_BASE_URL: z.string().url().optional(),
+  STATE_SECRET: z.string().optional(),
+  ADMIN_API_TOKEN: z.string().optional(),
+  SLACK_INSTALL_SCOPES: z.string().default('commands,chat:write,links:read,links:write'),
+  KMS_TOKEN_KEY_ID: z.string().min(1).default('alias/ghsp-tenant'),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

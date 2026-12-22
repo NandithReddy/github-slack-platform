@@ -1,5 +1,6 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { S3Client } from '@aws-sdk/client-s3';
+import { KMSClient } from '@aws-sdk/client-kms';
 
 /**
  * AWS client factories. Honor `AWS_ENDPOINT_URL` so the same code targets LocalStack locally
@@ -34,6 +35,15 @@ export function createS3Client(o: AwsClientOptions): S3Client {
     region: o.region,
     // Path-style addressing is required for LocalStack's S3.
     ...(o.endpoint ? { endpoint: o.endpoint, forcePathStyle: true } : {}),
+    ...(creds ? { credentials: creds } : {}),
+  });
+}
+
+export function createKmsClient(o: AwsClientOptions): KMSClient {
+  const creds = credentials(o);
+  return new KMSClient({
+    region: o.region,
+    ...(o.endpoint ? { endpoint: o.endpoint } : {}),
     ...(creds ? { credentials: creds } : {}),
   });
 }
