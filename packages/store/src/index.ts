@@ -4,4 +4,6 @@ export * from './raw-payload.js';
 export * from './pg.js';
 export * from './migrations.js';
 export * from './repos.js';
+export * from './subscriptions.js';
+export * from './thread-map.js';
 export * from './vault.js';

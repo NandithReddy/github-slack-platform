@@ -106,7 +106,33 @@ CREATE POLICY al_isolation ON audit_log
   WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
 `;
 
+// Phase 3: subscriptions (which repo+events go to which Slack channel). RLS-scoped like the rest;
+// ghsp_app (created in 0002) is granted here because the table is new.
+const SUBSCRIPTIONS = `
+CREATE TABLE IF NOT EXISTS subscription (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id   uuid NOT NULL REFERENCES tenant(tenant_id) ON DELETE CASCADE,
+  channel_id  text NOT NULL,
+  repo        text NOT NULL,
+  event_types text[] NOT NULL DEFAULT '{}',
+  filters     jsonb NOT NULL DEFAULT '{}'::jsonb,
+  enabled     boolean NOT NULL DEFAULT true,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, channel_id, repo)
+);
+CREATE INDEX IF NOT EXISTS subscription_repo_idx ON subscription(tenant_id, repo);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON subscription TO ghsp_app;
+
+ALTER TABLE subscription ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS sub_isolation ON subscription;
+CREATE POLICY sub_isolation ON subscription
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { id: '0001_core_tables', sql: CORE_TABLES },
   { id: '0002_rls', sql: RLS },
+  { id: '0003_subscriptions', sql: SUBSCRIPTIONS },
 ];

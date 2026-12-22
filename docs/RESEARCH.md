@@ -174,16 +174,59 @@ expiry.
   fast a single user can merge/comment via Slack. Capacity math in §7 should account for the
   5,000/hr floor (~1.4 req/s) per busy installation (see REVIEW S2-2).
 
+## 8. GitHub conditional requests and the primary rate limit (phase 3)
+
+**[PRIMARY]** (GitHub, "Best practices for using the REST API", read **2026-12-22**; resolves O-1 /
+REVIEW S2-2.) An **authenticated** conditional request (`If-None-Match` with a saved `ETag`, or
+`If-Modified-Since` with `Last-Modified`) that returns **`304 Not Modified` does not count against
+the primary rate limit**. Verbatim: *"If the data has not changed, you will receive a `304 Not
+Modified` response, which does not count against your primary rate limit."* Conditions:
+- The request **must** be authenticated (`Authorization` header); the saving only applies when the
+  endpoint actually returns `304`.
+- Conditional requests are for **GET** (unsafe methods not supported unless an endpoint documents it).
+- **Secondary** (abuse) limits: the docs do **not** state whether a `304` counts against secondary
+  limits — not inferred. Assume it may, and keep the 100-concurrent / points-per-minute ceilings.
+- Source: https://docs.github.com/en/rest/guides/best-practices-for-using-the-rest-api
+- **Design impact:** `worker-notify` prefers webhook-payload data, but when it must refetch current
+  state (REVIEW S1-4 state reconciliation) it uses `If-None-Match` with an `ETag` cached in Redis
+  keyed per resource. A `304` is effectively free on the primary budget, so state reconciliation is
+  cheap; still serialize per-installation writes and respect 403/429 (§7).
+
+## 9. Slack channel membership for posting (phase 3)
+
+**[PRIMARY]** (Slack `conversations.join`, `conversations.invite`, `chat.postMessage` method pages,
+read **2026-12-22**; resolves O-4 / REVIEW S2-4.)
+- `conversations.join` requires bot scope **`channels:join`** (user-token variant `channels:write`).
+  The method joins an **existing** conversation; it does **not** document support for **private**
+  channels, and its error table lists `method_not_supported_for_channel_type`. Treat it as
+  **public-channels-only**.
+- **Private channels** cannot be self-joined by the bot: `conversations.invite` states the **calling
+  user must already be a member**, so the bot must be **invited by a human**. `chat.postMessage` into
+  a private channel works only when the app is already a member (`no_permission` / `not_in_channel`
+  otherwise).
+- `chat.postMessage` bot scope is **`chat:write`**; **`chat:write.public`** additionally lets the app
+  post to **public** channels it has not joined (quote: *"to gain the ability to post in all public
+  channels, request the `chat:write.public` scope"*). No equivalent exists for private channels.
+- Sources: https://docs.slack.dev/reference/methods/conversations.join ,
+  https://docs.slack.dev/reference/methods/conversations.invite ,
+  https://docs.slack.dev/reference/methods/chat.postMessage
+- **Design impact (S2-4):** On `/github subscribe`: if the target is a **public** channel, the bot
+  self-joins with `conversations.join` (needs `channels:join`) or relies on `chat:write.public`; if
+  it is a **private** channel the bot cannot join itself — detect non-membership
+  (`channel_not_found` / `not_in_channel` on a probe or post) and reply ephemerally asking an admin to
+  `/invite` the bot. Scope implication: add `channels:join` (and keep `chat:write.public`) to the
+  Slack manifest. Reinforces §4a: never read channel history; `thread_map` stays authoritative.
+
 ---
 
 ## Open items to verify before the phase shown
 
 | # | Question | Needed before | Status |
 | --- | --- | --- | --- |
-| O-1 | Does a GitHub `304 Not Modified` (conditional request with ETag/If-None-Match) count against the **primary** rate limit? (Decides how aggressively we can refetch — REVIEW S2-2.) | Phase 3 | [OPEN] |
+| O-1 | Does a GitHub `304 Not Modified` (conditional request with ETag/If-None-Match) count against the **primary** rate limit? (Decides how aggressively we can refetch — REVIEW S2-2.) | Phase 3 | **[CONFIRMED 2026-12-22]** — see §8. An **authenticated** conditional GET returning `304` does **not** count against the primary limit; secondary-limit treatment undocumented. |
 | O-2 | GitHub **deployment protection rule** callback: required response window, and what happens on no response (stays pending vs. auto-fail). (REVIEW S2-5.) | Phase 5 | [OPEN] |
 | O-3 | Slack Events API exact **retry schedule** and Delayed-Events 24h behavior, from Slack's own Events API page. (RESEARCH §3 is third-party.) | Phase 1 sign-off | **[CONFIRMED 2026-12-22]** — see §3 (primary). Residual: `event_id` stability across retries not explicitly documented. |
-| O-4 | Slack **`conversations.join`** scope needed for the bot to self-join public channels; confirm private channels require manual invite. (REVIEW S2-4.) | Phase 3 | [OPEN] |
+| O-4 | Slack **`conversations.join`** scope needed for the bot to self-join public channels; confirm private channels require manual invite. (REVIEW S2-4.) | Phase 3 | **[CONFIRMED 2026-12-22]** — see §9. `conversations.join` needs bot scope `channels:join`, **public channels only**; private channels require a manual invite. `chat:write.public` posts to un-joined public channels. |
 | O-5 | Slack **token rotation** (OAuth refresh tokens): opt-in mechanics and whether to enable. (REVIEW S3-2.) | Phase 2 | [OPEN] |
 | O-6 | Confirm the current **github.com** (not Enterprise-Server) wording for GitHub App auth and token lifetime, and the new token-format rollout status. | Phase 1 | **[CONFIRMED 2026-12-22]** — see §6 (now primary). 1-hour lifetime; `ghs_APPID_JWT` rollout; tokens opaque. |
 | O-7 | SQS **FIFO** per-message-group throughput and whether high-throughput FIFO mode is needed at 500 eps; LocalStack FIFO fidelity for local tests. (REVIEW S1-3.) | Phase 6 (design in phase 1) | [OPEN] |
@@ -199,3 +242,6 @@ expiry.
 - GitHub — Validating webhook deliveries: https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries
 - GitHub — Authenticating as a GitHub App installation: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
 - GitHub — REST API rate limits: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+- GitHub — Best practices for the REST API (conditional requests/304): https://docs.github.com/en/rest/guides/best-practices-for-using-the-rest-api
+- Slack — conversations.join: https://docs.slack.dev/reference/methods/conversations.join
+- Slack — chat.postMessage: https://docs.slack.dev/reference/methods/chat.postMessage

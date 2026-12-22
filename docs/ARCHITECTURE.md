@@ -1,3 +1,4 @@
+
 # GitHub–Slack enterprise integration: architecture
 
 Dec 21, 2026 · Nandith Reddy

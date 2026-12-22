@@ -54,14 +54,32 @@ the install `state` secret, the KMS token key, and cross-tenant row isolation. D
 **Right-to-erasure (D-4):** `purgeTenant` (cascade + explicit `audit_log`) serves uninstall
 (`app_uninstalled`/`installation.deleted`, S2-7) and GDPR/CCPA erasure through one code path.
 
+## Phase 3 — notifications (`worker-notify`)
+
+Scope added: `worker-notify` (subscription routing, Block Kit rendering, threading, `/github`
+commands) and the Slack/GitHub API clients. New assets: Slack message threads (`thread_map`), the
+per-channel/per-resource posting integrity, and the decrypted bot token held in memory per call.
+Date: 2026-12-22.
+
+| # | Threat | Vector | Mitigation (phase 3) | Status |
+| --- | --- | --- | --- | --- |
+| I6 | **Information disclosure** to the wrong channel | A notification routed to a channel not subscribed, or across tenants | Subscriptions are RLS-scoped (`withTenant`); routing matches `tenant_id` + `repo` + event + filters before any Slack call — ADR 0007 | Done + tested |
+| T3 | **Tampering**/integrity: duplicate or stale Slack messages | At-least-once redelivery posts a second parent; out-of-order events clobber newer state | Atomic `thread_map` claim (one parent, S1-2); monotonic state-version guard refuses stale `chat.update` (S1-4) — ADR 0007 | Done + tested |
+| D4 | **DoS**/self-inflicted: Slack 429 storms | Busy repo exceeds 1 msg/s/channel; retry loop worsens it | Typed `SlackRateLimitedError` → requeue honoring `Retry-After`; never read channel history (RESEARCH §4a). Coalescing/limiter = phase 6 — ADR 0008 | Partial (requeue done) |
+| I7 | GitHub token overuse / refetch leak | Refetch burns the installation budget; token mishandled | Prefer webhook payload; conditional `If-None-Match` GETs (304 free on primary limit, RESEARCH §8); token minted on demand, cached, treated opaque, never logged — ADR 0008 | Done + tested |
+| E4 | **Elevation**: posting to channels the bot shouldn't | Posting to a private channel without authorization | Bot self-joins **public** channels only (`channels:join`); private channels need a human `/invite` — never auto-joined (RESEARCH §9, S2-4) — ADR 0008 | Done + tested |
+
 ## Residual / follow-ups
 
-- **Per-tenant fairness and rate limiting** (REVIEW S2-1): phase 6.
+- **Per-tenant fairness and rate limiting** (REVIEW S2-1), **coalescing** of rapid events, and the
+  per-channel token bucket: phase 6. Phase 3 requeues on 429 but does not yet coalesce.
+- **Rate-limited first-post latency**: a 429 on the very first post waits out the `thread_map`
+  claim lease before retrying (ADR 0007); bounded, revisited with the phase-6 limiter.
 - **Gateway → admin-api uninstall wiring**: endpoints exist and are tested; connect the Phase 1
-  ingestion seam to them (or the worker) so teardown is end-to-end (phase 3).
+  ingestion seam to them (or the worker) so teardown is end-to-end.
 - **Residency enforcement** (D-4): only a seam today; region-aware routing/storage deferred.
-- **CI integration coverage**: RLS/vault/export proven locally only; add Postgres + LocalStack
-  service containers to CI.
+- **CI integration coverage**: RLS/vault/export and the `thread_map` claim/version tests are proven
+  locally only; add Postgres + LocalStack service containers to CI.
 - **Slack `event_id` stability across retries** not vendor-documented (RESEARCH §3): dedupe still
   keyed on `event_id`; state-based rendering keeps any slip harmless.
 - **TLS, WAF, network isolation**: deployment concerns (ARCHITECTURE §10), out of local scope.

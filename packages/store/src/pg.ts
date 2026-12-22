@@ -11,38 +11,52 @@ export function createPgPool(opts: PgOptions): Pool {
 }
 
 /**
+ * A fixed key for the migration advisory lock. `CREATE TABLE IF NOT EXISTS` and friends are not
+ * safe under concurrent DDL (two runners race the Postgres catalog), so a session-level advisory
+ * lock serializes concurrent `runMigrations` — across app instances in production and across
+ * parallel test files locally.
+ */
+const MIGRATION_LOCK_KEY = 727727;
+
+/**
  * Apply pending forward-only migrations in order, each in its own transaction, tracked in
- * `schema_migrations`. Idempotent: already-applied migrations are skipped.
+ * `schema_migrations`. Idempotent: already-applied migrations are skipped. Concurrency-safe: holds
+ * a Postgres advisory lock for the whole run so two runners cannot race the catalog.
  */
 export async function runMigrations(
   pool: Pool,
   migrations: readonly Migration[] = MIGRATIONS,
 ): Promise<string[]> {
-  await pool.query(
-    'CREATE TABLE IF NOT EXISTS schema_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())',
-  );
-  const applied = new Set(
-    (await pool.query<{ id: string }>('SELECT id FROM schema_migrations')).rows.map((r) => r.id),
-  );
+  const lock = await pool.connect();
+  try {
+    await lock.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
 
-  const ran: string[] = [];
-  for (const migration of migrations) {
-    if (applied.has(migration.id)) continue;
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query(migration.sql);
-      await client.query('INSERT INTO schema_migrations (id) VALUES ($1)', [migration.id]);
-      await client.query('COMMIT');
-      ran.push(migration.id);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
+    await lock.query(
+      'CREATE TABLE IF NOT EXISTS schema_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())',
+    );
+    const applied = new Set(
+      (await lock.query<{ id: string }>('SELECT id FROM schema_migrations')).rows.map((r) => r.id),
+    );
+
+    const ran: string[] = [];
+    for (const migration of migrations) {
+      if (applied.has(migration.id)) continue;
+      await lock.query('BEGIN');
+      try {
+        await lock.query(migration.sql);
+        await lock.query('INSERT INTO schema_migrations (id) VALUES ($1)', [migration.id]);
+        await lock.query('COMMIT');
+        ran.push(migration.id);
+      } catch (err) {
+        await lock.query('ROLLBACK');
+        throw err;
+      }
     }
+    return ran;
+  } finally {
+    await lock.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]);
+    lock.release();
   }
-  return ran;
 }
 
 /**
