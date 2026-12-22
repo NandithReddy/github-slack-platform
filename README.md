@@ -4,8 +4,9 @@ A multi-tenant, event-driven platform that connects GitHub organizations to Slac
 delivers pull request, CI and deploy events into Slack, and lets people act on GitHub (review,
 approve, merge, create issues) without leaving Slack.
 
-This repository is built in vertical phases. **Phase 0 (foundations)** is complete: the monorepo,
-shared packages, local infrastructure, and CI. See
+This repository is built in vertical phases. **Phase 0 (foundations)** and **Phase 1 (ingestion
+and security)** are complete: the monorepo, shared packages, local infrastructure, CI, and the
+`gateway` (signature verification, idempotency, event envelope, SQS enqueue). See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design and
 [docs/plans/](docs/plans/) for the phase plans.
 
@@ -39,7 +40,10 @@ packages/
   core/           # event envelope + domain types (the contract workers build on)
   config/         # typed, validated environment loading
   observability/  # structured logger, secret redaction, request-id, OpenTelemetry
-apps/             # services (gateway, workers, admin) — added from phase 1
+  store/          # DynamoDB idempotency + S3 raw-payload offload
+  queue/          # SQS producer, priority-queue names, consumer interface
+apps/
+  gateway/        # verify + idempotency + envelope + enqueue (phase 1)
 infra/terraform/  # reference production infra (local-first for now, ADR 0001)
 manifests/        # Slack and GitHub app manifests (created manually in your accounts)
 docs/             # architecture, research, review, decisions, plans, ADRs
@@ -60,5 +64,5 @@ docs/             # architecture, research, review, decisions, plans, ADRs
 
 ## Status
 
-Phase 0 complete. Next: **Phase 1 — ingestion and security** (see
-[docs/plans/phase-1.md](docs/plans/phase-1.md)).
+Phase 0 and Phase 1 complete (see [docs/validation/phase-1.md](docs/validation/phase-1.md)).
+Next: **Phase 2 — install and linking** (Slack/GitHub OAuth, tenant tables, row-level security).

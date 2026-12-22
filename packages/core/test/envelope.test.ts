@@ -49,7 +49,18 @@ describe('parseEnvelope', () => {
     expect(res.success).toBe(false);
   });
 
-  it('rejects a non-dotted event type', () => {
+  it('accepts a single-segment lower_snake type (e.g. push)', () => {
+    const env = buildEnvelope({
+      source: 'github',
+      type: 'push',
+      delivery_id: 'd',
+      resource_key: 'repo:a/b',
+      payload_ref: 'inline',
+    });
+    expect(env.type).toBe('push');
+  });
+
+  it('rejects a non-lower_snake event type', () => {
     expect(() =>
       buildEnvelope({
         source: 'github',

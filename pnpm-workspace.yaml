@@ -5,3 +5,8 @@ packages:
 # esbuild (via vitest/vite) ships a prebuilt binary and needs its install script.
 allowBuilds:
   esbuild: true
+
+minimumReleaseAgeExclude:
+  - '@aws-sdk/client-dynamodb@3.1195.0'
+  - '@aws-sdk/client-s3@3.1195.0'
+  - '@aws-sdk/client-sqs@3.1195.0'

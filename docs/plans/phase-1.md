@@ -1,6 +1,7 @@
 # Phase 1 plan — Ingestion and security
 
-Status: **DRAFT — awaiting owner approval and completion of phase 0.**
+Status: **COMPLETE (2026-12-22).** Approved and built; acceptance met — see
+`docs/validation/phase-1.md`. ADRs 0003, 0004 added; RESEARCH O-3/O-6 confirmed.
 Depends on: phase 0 packages (`core`, `config`, `observability`). Incorporates REVIEW S1-1, S1-2,
 S1-3, S1-6, S2-7 and RESEARCH §1–§7.
 

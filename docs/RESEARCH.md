@@ -47,22 +47,32 @@ do slow work asynchronously (Bolt "lazy listeners" / your own queue).
 
 ## 3. Slack Events API retries and dedupe (phase 1)
 
-**[SECONDARY]** (Slack's own events page not captured this session — re-confirm.) Widely
-documented behavior:
-- Slack retries a failed/timed-out event delivery up to **3 times**: roughly immediately, after
-  ~1 minute, and after ~5 minutes. `X-Slack-Retry-Num` = 1/2/3; `X-Slack-Retry-Reason` carries
-  values like `http_timeout`, `http_error`, `connection_failed`, `ssl_error`,
-  `too_many_redirects`.
-- A response slower than 3s counts as a failure and triggers a retry (`http_timeout`).
-- Slack can **disable** an event subscription if a high percentage of deliveries fail over a
-  rolling window.
-- **Dedupe on `event_id`** — retries carry the same `event_id`. (This is the Slack side of the
-  `idempotency` table.)
-- Source (third-party, consistent): Hookdeck, "Slack webhooks in production" —
-  https://hookdeck.com/webhooks/slack/guide-duplicates-ordering-retries-timeouts
-- **[OPEN]** Confirm retry schedule and the "Delayed Events / retry for 24h" behavior against
-  Slack's own Events API page before phase 1 sign-off. Design impact: gateway must ack < 3s and
-  dedupe on `event_id`; both already in §4/§5.
+**[PRIMARY]** (Confirmed against Slack's own Events API page, read **2026-12-22**:
+https://docs.slack.dev/apis/events-api/ — section "Retries", "Responding to events",
+"Failure limits", "Delayed events retry".) This upgrades the earlier [SECONDARY] note; the
+third-party schedule matched Slack's docs.
+- **Retry count/schedule:** "retrying a failed request up to _3 times_" — first "sent nearly
+  immediately", second "after 1 minute", third "after 5 minutes". ("After a failure, we'll retry
+  three times, backing off exponentially.")
+- **3-second rule:** "Your app should respond to the event request with an HTTP 2xx _within three
+  seconds_. If it does not, we'll consider the event delivery attempt failed." The
+  `x-slack-retry-reason: http_timeout` is "Your server took longer than 3 seconds to respond".
+- **Failure limits (auto-disable):** "When your application enters any combination of these
+  failure conditions for more than _95% of delivery attempts_ within 60 minutes, your
+  application's event subscriptions will be temporarily disabled" (owner emailed; re-enable is
+  manual). "apps receiving less than 1,000 events per hour will not be automatically disabled."
+- **Delayed Events (opt-in):** follows the 3 retries with "hourly retries for 24 hours"; "By
+  default, we will not attempt to deliver an event that is more than two hours late." Opt out of
+  retries per-response with header `x-slack-no-retry: 1`.
+- **Dedupe fields:** body `event_id` ("A unique identifier for this specific event, globally
+  unique across all workspaces"); headers `x-slack-retry-num` (1/2/3) and `x-slack-retry-reason`.
+  **Caveat:** Slack's docs do **not** explicitly state that a retry carries the same `event_id`,
+  nor give dedupe guidance. We still dedupe on `event_id` (established behavior); state-based
+  rendering keeps any slip harmless. Phase 1 idempotency keys on `event_id` and treats
+  `x-slack-retry-num > 0` as a retry signal.
+- **Design impact:** gateway must ack < 3s (§4/§5) and dedupe on `event_id`; both already in place.
+  `X-Slack-Retry-Num` can skip re-enqueue of an already-stored delivery.
+- Source: Slack, "Events API" — https://docs.slack.dev/apis/events-api/ (read 2026-12-22).
 
 ## 4. Slack Web API rate limits (phases 3, 6)
 
@@ -117,15 +127,20 @@ timing-safe compare.
 
 ## 6. GitHub App authentication and token lifetime (phases 1, 2, 3)
 
-**[PRIMARY-ES]** Flow: app-signed **JWT** (from the App private key) → `POST
+**[PRIMARY]** (Upgraded from [PRIMARY-ES]: confirmed against the **github.com** cloud docs, read
+**2026-12-22**.) Flow: app-signed **JWT** (from the App private key) → `POST
 /app/installations/{id}/access_tokens` → **installation access token**, which **expires after 1
-hour**. The token response includes its expiry, permissions, and repo scope. Octokit regenerates
-installation tokens automatically on expiry.
-- **Token format change (note for phase 1):** from **2026-04-27** GitHub began a staged rollout of
-  a new stateless installation-token format (`ghs_<APPID>_<JWT>`). **Do not assume tokens are
-  exactly 40 characters.** Treat tokens as opaque strings of arbitrary length.
+hour** ("The installation access token will expire after 1 hour."). The token response includes
+its expiry, permissions, and repo scope. Octokit regenerates installation tokens automatically on
+expiry.
+- **Token format change (confirmed; note for phase 1):** "Starting April 27, 2026, GitHub began a
+  staged rollout of a stateless format" written as `ghs_APPID_JWT`. Verbatim warning: "If your
+  application expects or relies on installation tokens being exactly 40 characters long, it may
+  not handle this new token format correctly." → **Treat tokens as opaque strings of arbitrary
+  length; never validate length.** (A per-request opt-in override header exists per a GitHub
+  changelog, 2026-05-15 — not needed by this design.)
 - Sources: GitHub, "Authenticating as a GitHub App installation" and "Generating an installation
-  access token" (Enterprise-Server mirrors read this session) —
+  access token for a GitHub App" (github.com cloud docs, read 2026-12-22) —
   https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
 - **Design impact:** matches §6 ("installation tokens last 1 hour, minted on demand"). Add the
   opaque-token-length note to the `github-client` package so no code validates token length.
@@ -167,10 +182,10 @@ installation tokens automatically on expiry.
 | --- | --- | --- | --- |
 | O-1 | Does a GitHub `304 Not Modified` (conditional request with ETag/If-None-Match) count against the **primary** rate limit? (Decides how aggressively we can refetch — REVIEW S2-2.) | Phase 3 | [OPEN] |
 | O-2 | GitHub **deployment protection rule** callback: required response window, and what happens on no response (stays pending vs. auto-fail). (REVIEW S2-5.) | Phase 5 | [OPEN] |
-| O-3 | Slack Events API exact **retry schedule** and Delayed-Events 24h behavior, from Slack's own Events API page. (RESEARCH §3 is third-party.) | Phase 1 sign-off | [OPEN] |
+| O-3 | Slack Events API exact **retry schedule** and Delayed-Events 24h behavior, from Slack's own Events API page. (RESEARCH §3 is third-party.) | Phase 1 sign-off | **[CONFIRMED 2026-12-22]** — see §3 (primary). Residual: `event_id` stability across retries not explicitly documented. |
 | O-4 | Slack **`conversations.join`** scope needed for the bot to self-join public channels; confirm private channels require manual invite. (REVIEW S2-4.) | Phase 3 | [OPEN] |
 | O-5 | Slack **token rotation** (OAuth refresh tokens): opt-in mechanics and whether to enable. (REVIEW S3-2.) | Phase 2 | [OPEN] |
-| O-6 | Confirm the current **github.com** (not Enterprise-Server) wording for GitHub App auth and token lifetime, and the new token-format rollout status. | Phase 1 | [OPEN] |
+| O-6 | Confirm the current **github.com** (not Enterprise-Server) wording for GitHub App auth and token lifetime, and the new token-format rollout status. | Phase 1 | **[CONFIRMED 2026-12-22]** — see §6 (now primary). 1-hour lifetime; `ghs_APPID_JWT` rollout; tokens opaque. |
 | O-7 | SQS **FIFO** per-message-group throughput and whether high-throughput FIFO mode is needed at 500 eps; LocalStack FIFO fidelity for local tests. (REVIEW S1-3.) | Phase 6 (design in phase 1) | [OPEN] |
 
 ## Sources (quick list)

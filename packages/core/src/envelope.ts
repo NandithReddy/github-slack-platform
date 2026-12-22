@@ -16,14 +16,15 @@ export const EventEnvelopeSchema = z.object({
   /** Null until tenant resolution lands in phase 2. */
   tenant_id: z.string().uuid().nullable(),
   source: z.enum(['github', 'slack']),
-  /** Dotted event type, e.g. `pull_request.opened`, `link.shared`. */
+  /**
+   * Lower_snake event type with optional dotted segments, e.g. `pull_request.opened`,
+   * `link_shared`, `push`. Some platform events (GitHub `push`/`ping`, Slack `link_shared`)
+   * have no action segment, so a single segment is valid.
+   */
   type: z
     .string()
     .min(1)
-    .regex(
-      /^[a-z0-9_]+(\.[a-z0-9_]+)+$/,
-      'type must be dotted lower_snake, e.g. pull_request.opened',
-    ),
+    .regex(/^[a-z0-9_]+(\.[a-z0-9_]+)*$/, 'type must be lower_snake, optionally dotted'),
   /** External id used for idempotency (GitHub `X-GitHub-Delivery` or Slack `event_id`). */
   delivery_id: z.string().min(1),
   resource_key: z.string().min(1),
