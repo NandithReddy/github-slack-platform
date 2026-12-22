@@ -1,0 +1,152 @@
+# Decisions needed from the owner
+
+Each item has options and my recommendation. The architecture doc's §12 "open decisions" are
+included, plus new ones raised by the review (`docs/REVIEW.md`) and research (`docs/RESEARCH.md`).
+I will not assume answers. Items are ordered by when they block work.
+
+Legend: **[§12]** = from the architecture doc's open-decisions list. **[NEW]** = raised by this
+review.
+
+---
+
+## Blocks phase 0 (foundations)
+
+### D-1. Cloud/compute target vs. local-only for now — [§12] + [NEW]
+Architecture §9 targets AWS + Fargate. Your brief says this is a personal project, keep local
+dev free, and do **not** create paid cloud resources without asking. REVIEW S2-6 notes the §9
+stack (Aurora, ElastiCache, NAT, always-on Fargate) does **not** scale to zero.
+- **Option A (recommended):** Build **local-only** on Docker Compose + LocalStack for all phases
+  through at least phase 5. Treat the AWS stack as the documented *reference production* design,
+  not something we provision. Revisit cloud when there's a reason to deploy.
+- **Option B:** Provision a minimal, genuinely-scale-to-zero cloud dev env now (e.g. Neon
+  Postgres + Upstash Redis + Lambda), priced and approved first.
+- **Option C:** Full AWS reference stack as written (has real monthly cost).
+- **My recommendation:** **A.** It satisfies the free-local constraint and still exercises the
+  whole architecture via LocalStack (SQS, S3, DynamoDB, KMS, Secrets Manager all emulated).
+- **Decision:**
+
+### D-2. Keep the exact §9 tech choices, or substitute? — [NEW]
+The stack (TypeScript/Node 22, Bolt, Octokit, SQS, Postgres, DynamoDB, Redis, Zod, Terraform,
+Vitest) is sensible and I recommend keeping it. One sub-question: **monorepo tooling** —
+- **Option A (recommended):** npm workspaces + TypeScript project references (no extra tool).
+- **Option B:** pnpm workspaces (faster, stricter) + Turborepo for task running.
+- **My recommendation:** **B** if you're comfortable with pnpm; otherwise **A**. Low stakes,
+  reversible.
+- **Decision:**
+
+---
+
+## Blocks phase 2 (install and linking)
+
+### D-3. Slack distribution model — [§12]
+Internal (single-workspace) app first, or public distribution (eventual Marketplace)?
+- **This interacts with RESEARCH §4a:** a distributed **non-Marketplace** app with fresh installs
+  is rate-limited to 1 req/min + 15 objects on `conversations.history`/`replies`. Internal
+  (single-workspace) apps are exempt.
+- **Option A (recommended for a personal demo):** **Internal app** on your personal workspace.
+  Simplest, avoids the non-Marketplace history limits entirely, no Slack review.
+- **Option B:** Build as a distributable app now (OAuth install flow, multi-workspace), accept the
+  history/replies limits, defer Marketplace review. Best if the goal is to *demonstrate* the
+  multi-tenant install flow (which is a headline feature, F1).
+- **My recommendation:** The architecture's whole point is multi-tenant self-service install, so
+  **B** better demonstrates the design — and the design already avoids reading channel history, so
+  the limit doesn't bite. Choose **A** only if you'd rather keep it simple. Either way we **must
+  not** add features that page channel history.
+- **Decision:**
+
+### D-4. Data residency / compliance beyond SOC 2 — [§12]
+- **Option A (recommended for personal project):** None beyond the SOC-2-aligned controls already
+  in §6. No specific residency region.
+- **Option B:** Name a regime (GDPR data-subject flows, region pinning, etc.).
+- **My recommendation:** **A** for now; it's a demo on personal accounts.
+- **Decision:**
+
+### D-5. Message retention: content or metadata only — [§12]
+Architecture default is **metadata only**.
+- **My recommendation:** keep the **metadata-only** default (store IDs/`ts`, not message bodies);
+  it's also the cheaper and lower-risk choice and aligns with RESEARCH §4a (we don't re-read
+  Slack).
+- **Decision (confirm default?):**
+
+### D-6. Slack OAuth token rotation — [NEW, RESEARCH O-5]
+Enable Slack refresh-token rotation (more secure, more moving parts) or use long-lived bot
+tokens?
+- **My recommendation:** For a personal project, **long-lived bot tokens** (simpler); revisit if
+  going to Marketplace. Low stakes.
+- **Decision:**
+
+---
+
+## Blocks phase 3 (notifications)
+
+### D-7. `chat.update` stale-overwrite protection — [NEW, REVIEW S1-4]
+Confirm we add a **state version** to `thread_map` and refuse older writes (my recommendation).
+This is an engineering decision I'll make unless you object — flagging because it changes the
+data model slightly.
+- **Decision (OK to proceed?):**
+
+### D-8. Bot channel membership UX — [NEW, REVIEW S2-4]
+When `/github subscribe` runs in a channel the bot isn't in:
+- **Option A (recommended):** auto-join public channels (needs `channels:join` scope), prompt to
+  invite for private channels.
+- **Option B:** always require manual invite; show a clear error.
+- **My recommendation:** **A** — better UX; the extra scope is low-risk.
+- **Decision:**
+
+---
+
+## Blocks phase 4 (actions)
+
+### D-9. Unlinked users — block or bot-authored — [§12]
+Architecture default is **block** (ephemeral "connect GitHub" prompt).
+- **My recommendation:** keep **block** — it preserves the "act as the human who clicked"
+  security property and GitHub's own audit trail.
+- **Decision (confirm default?):**
+
+---
+
+## Blocks phase 5 (unfurl + deploy approvals)
+
+### D-10. Unfurl of private links for unlinked users — [NEW, REVIEW S1-5]
+- **Option A (recommended):** unlinked users get **public-only** unfurls; private content shows a
+  "connect GitHub" prompt instead of a card. Prevents data exposure across the GitHub permission
+  boundary.
+- **Option B:** unfurl private content via the installation token for any workspace member (the
+  current doc's fallback) — **I do not recommend this**; it can show private GitHub data to users
+  who lack GitHub access.
+- **My recommendation:** **A.**
+- **Decision:**
+
+### D-11. Deploy-approval timeout behavior — [NEW, REVIEW S2-5, RESEARCH O-2]
+After verifying GitHub's gate semantics (O-2):
+- **Option A (recommended):** on no response, **expire and notify**, leave the GitHub gate to its
+  own behavior (don't auto-reject).
+- **Option B:** auto-**reject** on timeout (architecture's current default).
+- **My recommendation:** **A**, pending what O-2 shows about GitHub's required response.
+- **Decision:**
+
+---
+
+## Blocks phase 6 (scale)
+
+### D-12. Final scale numbers — [§12]
+Replace the §1 design targets (500 installs / 20k users / 500 eps) with real numbers.
+- **My recommendation for a personal demo:** scale the load test down to something provable on a
+  laptop (e.g. **5 tenants, 50 eps burst**) and keep 500 eps as the *documented* production target.
+- **Decision:**
+
+---
+
+## Later (after phase 5)
+
+### D-13. Optional AI features — [§12]
+PR summaries / failure explanations: in scope? Model provider?
+- **My recommendation:** out of scope for v1; revisit after phase 5. If yes, default to the latest
+  Claude model via the Claude API.
+- **Decision:**
+
+---
+
+## Minimum set I need before I start phase 0 implementation
+Only **D-1** and **D-2** block phase 0. Everything else can be answered at its phase gate. If you
+answer D-1=A and D-2=(A or B), I can proceed to phase 0 immediately after you approve the plans.

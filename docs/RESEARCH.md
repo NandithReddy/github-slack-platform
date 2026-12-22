@@ -1,0 +1,186 @@
+# Vendor research log
+
+Purpose: record **verified** Slack and GitHub behavior with links and dates, so the design and
+code never rest on memory. Every claim is tagged with a confidence level and a source.
+
+- **[PRIMARY]** — confirmed against the vendor's own documentation (api.slack.com /
+  docs.slack.dev / docs.github.com), read this session.
+- **[PRIMARY-ES]** — confirmed against GitHub docs, but the page read was a GitHub **Enterprise
+  Server** mirror of the same article; wording matches the cloud docs but re-confirm the
+  github.com page before relying on an exact figure.
+- **[SECONDARY]** — third-party source only; treat as a lead to confirm, not as fact.
+- **[OPEN]** — not yet verified; needed before the phase noted.
+
+Research date for everything below: **2026-12-21**. Vendor behavior changes; re-verify before
+each phase and note the date you checked.
+
+---
+
+## 1. Slack request signing (phase 1)
+
+**[PRIMARY]** Slack signs requests with HMAC-SHA256. Build the base string as
+`v0:{X-Slack-Request-Timestamp}:{raw request body}`, compute HMAC-SHA256 with the app **signing
+secret**, hex-encode, prefix `v0=`, and constant-time compare against the `X-Slack-Signature`
+header.
+- Verify on the **raw bytes** before any parsing — re-encoding form/JSON changes the signature.
+- **Replay window:** reject requests whose `X-Slack-Request-Timestamp` is more than **5 minutes**
+  from server time.
+- Official SDKs implement this (`slack_sdk.signature`, Bolt's built-in receiver), so prefer
+  Bolt's receiver over hand-rolling.
+- Source: Slack, "Verifying requests from Slack" — https://docs.slack.dev/authentication/verifying-requests-from-slack
+- **Design impact:** matches §6 exactly. Confirm the body reaches the verifier unparsed (framework
+  middleware must not consume/re-serialize it first).
+
+## 2. Slack 3-second acknowledgement rule (phases 1, 4)
+
+**[PRIMARY]** For slash commands and interactivity (buttons, modals, shortcuts), the app must
+respond `200 OK` within **3 seconds** or the user sees a timeout error. Call `ack()` first, then
+do slow work asynchronously (Bolt "lazy listeners" / your own queue).
+- Follow-up after ack goes via `response_url` (slash commands and interactions) — Slack allows up
+  to **5 responses within 30 minutes** to a `response_url`.
+- `trigger_id` (for `views.open` modals) expires **~3 seconds** after the interaction → modal
+  opens must happen synchronously (see REVIEW S1-1).
+- Sources: Slack, "Handling user interaction" — https://docs.slack.dev/interactivity/handling-user-interaction ;
+  Bolt acknowledge concept — https://docs.slack.dev/tools/bolt-js/concepts/acknowledge
+- **Design impact:** confirms the p99 ack < 1s target as the right internal budget; confirms the
+  modal fast-path problem in REVIEW S1-1.
+
+## 3. Slack Events API retries and dedupe (phase 1)
+
+**[SECONDARY]** (Slack's own events page not captured this session — re-confirm.) Widely
+documented behavior:
+- Slack retries a failed/timed-out event delivery up to **3 times**: roughly immediately, after
+  ~1 minute, and after ~5 minutes. `X-Slack-Retry-Num` = 1/2/3; `X-Slack-Retry-Reason` carries
+  values like `http_timeout`, `http_error`, `connection_failed`, `ssl_error`,
+  `too_many_redirects`.
+- A response slower than 3s counts as a failure and triggers a retry (`http_timeout`).
+- Slack can **disable** an event subscription if a high percentage of deliveries fail over a
+  rolling window.
+- **Dedupe on `event_id`** — retries carry the same `event_id`. (This is the Slack side of the
+  `idempotency` table.)
+- Source (third-party, consistent): Hookdeck, "Slack webhooks in production" —
+  https://hookdeck.com/webhooks/slack/guide-duplicates-ordering-retries-timeouts
+- **[OPEN]** Confirm retry schedule and the "Delayed Events / retry for 24h" behavior against
+  Slack's own Events API page before phase 1 sign-off. Design impact: gateway must ack < 3s and
+  dedupe on `event_id`; both already in §4/§5.
+
+## 4. Slack Web API rate limits (phases 3, 6)
+
+**[PRIMARY]** Methods are grouped into tiers (Tier 1–4) plus a **Special** tier, per method, per
+workspace. `chat.postMessage` is **Special tier**: roughly **1 message per second per channel**
+with short bursts allowed, plus a workspace-wide ceiling. Honor the `Retry-After` header on every
+`429`.
+- Source: Slack, "Rate limits" — https://docs.slack.dev/apis/web-api/rate-limits
+- **Design impact:** confirms §7's central constraint and the per-channel token bucket +
+  coalescing strategy. Note: `chat.update` (used for edits/coalescing) also consumes Web API
+  budget — coalescing reduces `postMessage` pressure but is not free.
+
+### 4a. 2025 rate-limit change for non-Marketplace apps — **material finding** (phases 2, 3)
+
+**[PRIMARY]** Slack changelog, "Rate limit changes for non-Marketplace apps" (published
+**2025-05-29**):
+- `conversations.history` and `conversations.replies` move **from Tier 3 to Tier 1** for
+  commercially distributed apps **not** approved for the Slack Marketplace.
+- New limit: **1 request per minute**, and the `limit` parameter max/default drops to **15
+  objects per request**. (Marketplace/internal apps keep ~50+ req/min and up to 1,000 objects.)
+- **Who is affected:** apps **created after 2025-05-29**, and **net-new installations** of
+  existing unlisted apps. Verbatim: *"The new rate limits will not be applied to existing
+  installations of unlisted, distributed applications published outside the Marketplace."* The
+  FAQ: *"These rate limits will not impact existing installations of these apps."*
+- **Correction to a circulating claim:** some third-party sites assert the limit reached existing
+  installs on **2026-03-03**. The changelog **does not support this** — it names no March 2026
+  date and no later update extending the limit to existing installs. Treat the March 2026 claim
+  as unverified/false until a primary source says otherwise.
+- Exemptions: Marketplace-approved apps and internal customer-built (single-workspace) apps.
+- Source: https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps/
+- **Design impact:** This platform is a distributed, non-Marketplace app with **fresh installs**,
+  so it **will** hit 1 req/min + 15 objects on `conversations.history`/`replies`. Mitigation: the
+  design already avoids reading channel history — it stores the Slack message `ts` in
+  `thread_map` and edits by `ts`, and uses `chat.unfurl`. **Keep it that way:** do not design any
+  feature that pages channel history. If one becomes necessary, it forces a Marketplace-approval
+  or internal-app decision (see DECISIONS-NEEDED: Slack distribution). This also reinforces
+  REVIEW S1-2/S1-4: thread_map must be authoritative because we cannot cheaply re-read Slack.
+
+## 5. GitHub webhook signature validation (phase 1)
+
+**[PRIMARY-ES]** Validate with the **`X-Hub-Signature-256`** header (HMAC-SHA256; the legacy
+`X-Hub-Signature` is SHA-1, do not use). Compute `sha256=` + HMAC-SHA256(secret, raw payload),
+timing-safe compare.
+- The header is **absent** if the webhook has no secret configured → reject.
+- Official test vector: secret `It's a Secret to Everybody`, payload `Hello, World!` →
+  `sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17`. Use this as a unit
+  test fixture.
+- Process the payload as UTF-8; use the **raw** bytes before parsing.
+- Source: GitHub, "Validating webhook deliveries" —
+  https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries
+- **Design impact:** matches §6. The test vector gives us a deterministic phase-1 unit test.
+
+## 6. GitHub App authentication and token lifetime (phases 1, 2, 3)
+
+**[PRIMARY-ES]** Flow: app-signed **JWT** (from the App private key) → `POST
+/app/installations/{id}/access_tokens` → **installation access token**, which **expires after 1
+hour**. The token response includes its expiry, permissions, and repo scope. Octokit regenerates
+installation tokens automatically on expiry.
+- **Token format change (note for phase 1):** from **2026-04-27** GitHub began a staged rollout of
+  a new stateless installation-token format (`ghs_<APPID>_<JWT>`). **Do not assume tokens are
+  exactly 40 characters.** Treat tokens as opaque strings of arbitrary length.
+- Sources: GitHub, "Authenticating as a GitHub App installation" and "Generating an installation
+  access token" (Enterprise-Server mirrors read this session) —
+  https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
+- **Design impact:** matches §6 ("installation tokens last 1 hour, minted on demand"). Add the
+  opaque-token-length note to the `github-client` package so no code validates token length.
+
+## 7. GitHub rate limits (phases 3, 6)
+
+**[PRIMARY]** (github.com REST rate-limits page, read this session.)
+- **Installation token, non-Enterprise-Cloud org:** base **5,000 requests/hour**, scaling with
+  repos and users — *"Installations that have more than 20 repositories receive another 50
+  requests per hour for each repository"*, and org installations *"receive another 50 requests
+  per hour for each user"* beyond 20 users. **Cap: 12,500 requests/hour.** (The page does not
+  state whether the repo and user increments stack.)
+- **Installation on a GitHub Enterprise Cloud org:** **15,000 requests/hour**.
+- **User-to-server token:** governed by the **authenticated user's** primary limit — **5,000/hour**
+  (or 15,000/hour if the App is owned by a GHEC org). This budget is **shared** across the user's
+  other apps/PATs.
+- **Secondary (abuse) limits:** no more than **100 concurrent** requests (shared REST+GraphQL);
+  **900 points/minute** for REST (most GETs = 1 point, most writes = 5 points); **80
+  content-generating requests/minute and 500/hour**; **2,000 OAuth token requests/hour per app**;
+  **90s CPU per 60s real time**. Subject to change; some costs undisclosed.
+- **Status codes:** exceeding **either** a primary or secondary limit returns **403 or 429** with
+  `x-ratelimit-remaining: 0` (primary) or a "secondary rate limit" message. Handling: respect
+  `retry-after` if present; else wait until `x-ratelimit-reset`; else wait ≥ 1 minute, then
+  exponential backoff. *"Continuing to make requests while you are rate limited may result in the
+  banning of your integration."*
+- Source: GitHub, "Rate limits for the REST API" —
+  https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+- **Design impact:** §7 says "per-installation hourly budget" and "serialize writes, back off on
+  403/Retry-After" — correct, but note the client must handle **both 403 and 429** (not just 403)
+  and must respect the **100 concurrent** ceiling. The 80/min content-generating limit bounds how
+  fast a single user can merge/comment via Slack. Capacity math in §7 should account for the
+  5,000/hr floor (~1.4 req/s) per busy installation (see REVIEW S2-2).
+
+---
+
+## Open items to verify before the phase shown
+
+| # | Question | Needed before | Status |
+| --- | --- | --- | --- |
+| O-1 | Does a GitHub `304 Not Modified` (conditional request with ETag/If-None-Match) count against the **primary** rate limit? (Decides how aggressively we can refetch — REVIEW S2-2.) | Phase 3 | [OPEN] |
+| O-2 | GitHub **deployment protection rule** callback: required response window, and what happens on no response (stays pending vs. auto-fail). (REVIEW S2-5.) | Phase 5 | [OPEN] |
+| O-3 | Slack Events API exact **retry schedule** and Delayed-Events 24h behavior, from Slack's own Events API page. (RESEARCH §3 is third-party.) | Phase 1 sign-off | [OPEN] |
+| O-4 | Slack **`conversations.join`** scope needed for the bot to self-join public channels; confirm private channels require manual invite. (REVIEW S2-4.) | Phase 3 | [OPEN] |
+| O-5 | Slack **token rotation** (OAuth refresh tokens): opt-in mechanics and whether to enable. (REVIEW S3-2.) | Phase 2 | [OPEN] |
+| O-6 | Confirm the current **github.com** (not Enterprise-Server) wording for GitHub App auth and token lifetime, and the new token-format rollout status. | Phase 1 | [OPEN] |
+| O-7 | SQS **FIFO** per-message-group throughput and whether high-throughput FIFO mode is needed at 500 eps; LocalStack FIFO fidelity for local tests. (REVIEW S1-3.) | Phase 6 (design in phase 1) | [OPEN] |
+
+## Sources (quick list)
+
+- Slack — Verifying requests: https://docs.slack.dev/authentication/verifying-requests-from-slack
+- Slack — Handling user interaction (3s rule): https://docs.slack.dev/interactivity/handling-user-interaction
+- Slack — Web API rate limits: https://docs.slack.dev/apis/web-api/rate-limits
+- Slack — Non-Marketplace rate-limit change (2025-05-29): https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps/
+- Slack — Bolt acknowledge: https://docs.slack.dev/tools/bolt-js/concepts/acknowledge
+- Slack retries (third-party, to re-confirm): https://hookdeck.com/webhooks/slack/guide-duplicates-ordering-retries-timeouts
+- GitHub — Validating webhook deliveries: https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries
+- GitHub — Authenticating as a GitHub App installation: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation
+- GitHub — REST API rate limits: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
