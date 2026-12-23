@@ -1,5 +1,11 @@
-import { Pool, type PoolClient } from 'pg';
+import pg from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { MIGRATIONS, type Migration } from './migrations.js';
+
+// `pg` is CommonJS; a named value import (`import { Pool }`) fails under Node's ESM loader at
+// runtime ("does not provide an export named 'Pool'"). Import the default and destructure the
+// constructor. The type-only `Pool`/`PoolClient` imports above are erased at compile time.
+const { Pool: PgPool } = pg;
 
 export interface PgOptions {
   connectionString: string;
@@ -7,7 +13,7 @@ export interface PgOptions {
 }
 
 export function createPgPool(opts: PgOptions): Pool {
-  return new Pool({ connectionString: opts.connectionString, max: opts.max ?? 10 });
+  return new PgPool({ connectionString: opts.connectionString, max: opts.max ?? 10 });
 }
 
 /**
