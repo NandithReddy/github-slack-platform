@@ -13,7 +13,14 @@ hook_attributes:
   url: https://REQUEST_URL_BASE/github/webhook
   active: true
 
-redirect_url: https://REQUEST_URL_BASE/github/oauth/callback
+# OAuth "Callback URL" for user identity linking. Must match the redirect_uri the admin-api
+# builds (apps/admin-api/src/handlers/github-link.ts): /github/connect/callback.
+callback_urls:
+  - https://REQUEST_URL_BASE/github/connect/callback
+# Post-install "Setup URL" (admin-api GET /github/setup/callback) — sends the installer on to
+# link their identity after the App is installed.
+setup_url: https://REQUEST_URL_BASE/github/setup/callback
+request_oauth_on_install: false
 
 # Least-privilege: read everywhere, write only where an action needs it.
 default_permissions:
