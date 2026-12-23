@@ -6,7 +6,13 @@ import {
 } from '@aws-sdk/client-sqs';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { loadConfig } from '@ghsp/config';
-import { createLogger, type Logger } from '@ghsp/observability';
+import {
+  createLogger,
+  createMetrics,
+  createHealth,
+  createOpsServer,
+  type Logger,
+} from '@ghsp/observability';
 import { parseEnvelope } from '@ghsp/core';
 import { createSqsClient, resolveQueueUrls } from '@ghsp/queue';
 import { createRedisClient } from '@ghsp/redis';
@@ -122,12 +128,42 @@ async function main(): Promise<void> {
     logger,
   };
 
+  // Operate (phase 7): metrics + health; an ops HTTP surface when OPS_PORT is set.
+  const metrics = createMetrics();
+  const health = createHealth({
+    postgres: async () => {
+      await pool.query('SELECT 1');
+      return true;
+    },
+    redis: async () => {
+      await redis.get('__health__');
+      return true;
+    },
+    sqs: async () => {
+      await resolveQueueUrls(sqs);
+      return true;
+    },
+  });
+  if (config.OPS_PORT !== undefined) {
+    createOpsServer({ metrics, health, logger }).listen(config.OPS_PORT, () =>
+      logger.info({ port: config.OPS_PORT }, 'worker-notify ops server listening'),
+    );
+  }
+  const messages = metrics.counter('ghsp_notify_messages_total', 'notify messages by outcome');
+
   logger.info({ queues: ['notification'] }, 'worker-notify listening');
-  await pollLoop(sqs, urls.notification, logger, (m) =>
-    withConcurrency(m, concurrency, logger, () =>
-      dispatch(m, s3, config.S3_RAW_PAYLOAD_BUCKET, notifyDeps, deployDeps, logger),
-    ),
-  );
+  await pollLoop(sqs, urls.notification, logger, async (m) => {
+    try {
+      const requeue = await withConcurrency(m, concurrency, logger, () =>
+        dispatch(m, s3, config.S3_RAW_PAYLOAD_BUCKET, notifyDeps, deployDeps, logger),
+      );
+      messages.inc(1, { outcome: requeue === undefined ? 'processed' : 'requeued' });
+      return requeue;
+    } catch (err) {
+      messages.inc(1, { outcome: 'failed' });
+      throw err;
+    }
+  });
 }
 
 /** Short bounded requeue delay when a tenant is at its concurrency cap (fairness, S2-1). */

@@ -1,5 +1,13 @@
-import type { Logger } from '@ghsp/observability';
-import type { Vault, TenantRow, TenantExport } from '@ghsp/store';
+import { type Logger, createMetrics, createHealth } from '@ghsp/observability';
+import type {
+  Vault,
+  TenantRow,
+  TenantExport,
+  AuditRow,
+  ApproverRow,
+  PolicyRow,
+  SubscriptionRow,
+} from '@ghsp/store';
 import type { AdminDeps } from '../src/deps.js';
 import type { AdminStore } from '../src/store.js';
 import type {
@@ -29,6 +37,12 @@ export interface FakeStore extends AdminStore {
   userLinks: { tenantId: string; slackUserId: string; userTokenCipher: string }[];
   linkedGithub: { installationId: number; tenantId: string; orgLogin: string }[];
   purged: string[];
+  // Phase 7 operate: seedable in-memory state for the admin surface.
+  auditByTenant: Map<string, AuditRow[]>;
+  chainOkByTenant: Map<string, boolean>;
+  approversByTenant: Map<string, ApproverRow[]>;
+  policyByTenant: Map<string, PolicyRow>;
+  subscriptionsByTenant: Map<string, SubscriptionRow[]>;
 }
 
 export function fakeStore(): FakeStore {
@@ -39,6 +53,11 @@ export function fakeStore(): FakeStore {
   const userLinks: FakeStore['userLinks'] = [];
   const linkedGithub: FakeStore['linkedGithub'] = [];
   const purged: string[] = [];
+  const auditByTenant = new Map<string, AuditRow[]>();
+  const chainOkByTenant = new Map<string, boolean>();
+  const approversByTenant = new Map<string, ApproverRow[]>();
+  const policyByTenant = new Map<string, PolicyRow>();
+  const subscriptionsByTenant = new Map<string, SubscriptionRow[]>();
   let seq = 0;
 
   const store: FakeStore = {
@@ -49,6 +68,11 @@ export function fakeStore(): FakeStore {
     userLinks,
     linkedGithub,
     purged,
+    auditByTenant,
+    chainOkByTenant,
+    approversByTenant,
+    policyByTenant,
+    subscriptionsByTenant,
     createTenant({ slackTeamId, enterpriseId }) {
       const existing = slackByTeam.get(slackTeamId);
       if (existing) return Promise.resolve(tenants.get(existing) as TenantRow);
@@ -116,6 +140,59 @@ export function fakeStore(): FakeStore {
       };
       return Promise.resolve(dump);
     },
+
+    listAudit(tenantId) {
+      return Promise.resolve(auditByTenant.get(tenantId) ?? []);
+    },
+    verifyAuditChain(tenantId) {
+      const rows = auditByTenant.get(tenantId) ?? [];
+      const ok = chainOkByTenant.get(tenantId) ?? true;
+      if (ok) return Promise.resolve({ ok: true, count: rows.length });
+      const brokenAtId = rows[0]?.id;
+      return Promise.resolve({
+        ok: false,
+        count: rows.length,
+        ...(brokenAtId !== undefined ? { brokenAtId } : {}),
+      });
+    },
+    listApprovers(tenantId) {
+      return Promise.resolve(approversByTenant.get(tenantId) ?? []);
+    },
+    addApprover({ tenantId, environment, slackUserId }) {
+      const list = approversByTenant.get(tenantId) ?? [];
+      if (!list.some((a) => a.environment === environment && a.slack_user_id === slackUserId)) {
+        list.push({ environment, slack_user_id: slackUserId });
+      }
+      approversByTenant.set(tenantId, list);
+      return Promise.resolve();
+    },
+    removeApprover({ tenantId, environment, slackUserId }) {
+      const list = approversByTenant.get(tenantId) ?? [];
+      const next = list.filter(
+        (a) => !(a.environment === environment && a.slack_user_id === slackUserId),
+      );
+      approversByTenant.set(tenantId, next);
+      return Promise.resolve(next.length !== list.length);
+    },
+    getPolicy(tenantId) {
+      return Promise.resolve(policyByTenant.get(tenantId));
+    },
+    upsertPolicy({ tenantId, allowedRepos, allowedActions }) {
+      const row: PolicyRow = {
+        tenant_id: tenantId,
+        allowed_repos: allowedRepos,
+        allowed_actions: allowedActions,
+      };
+      policyByTenant.set(tenantId, row);
+      return Promise.resolve(row);
+    },
+    listSubscriptions(tenantId, channelId) {
+      const list = subscriptionsByTenant.get(tenantId) ?? [];
+      return Promise.resolve(channelId ? list.filter((s) => s.channel_id === channelId) : list);
+    },
+    ping() {
+      return Promise.resolve(true);
+    },
   };
   return store;
 }
@@ -170,6 +247,8 @@ export function makeDeps(overrides: Partial<AdminDeps> = {}): AdminDeps & { stor
       adminToken: ADMIN_TOKEN,
     },
     logger: overrides.logger ?? fakeLogger(),
+    metrics: overrides.metrics ?? createMetrics(),
+    health: overrides.health ?? createHealth({ postgres: () => store.ping() }),
     now: overrides.now,
   };
 }

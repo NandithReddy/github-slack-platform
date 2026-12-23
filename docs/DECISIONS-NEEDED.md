@@ -167,6 +167,25 @@ Replace the §1 design targets (500 installs / 20k users / 500 eps) with real nu
 
 ---
 
+## Blocks phase 7 (operate)
+
+### D-14. Phase-7 scope, admin surface, audit integrity, security gate — [§11]
+"Operate" (ARCHITECTURE §11) lists dashboards, alerts, runbooks, admin UI, audit export, canary
+deploys, threat-model review and a penetration test — several of which are cloud/deployment concerns
+that local-first (ADR 0001) keeps reference-only.
+- **My recommendation:** build the full **local-provable** breadth; admin as a JSON **API + a
+  read-only HTML dashboard** (no SPA); audit tamper-evidence as a **per-tenant SHA-256 hash chain**;
+  and satisfy the security gate by running **`/security-review`** and clearing all highs. Defer
+  canary deploys, a hosted metrics/alerting backend, and an external penetration test as
+  reference-only.
+- **Decision:** **All recommendations accepted** (2026-12-23). Full local-provable breadth; admin =
+  JSON admin-api + one read-only HTML dashboard; audit = per-tenant SHA-256 hash chain + verifier;
+  security gate = `/security-review` with no open highs. Canary deploys / hosted observability /
+  external pentest stay reference-only (ADR 0001). Implemented in phase 7 — see
+  [plan](plans/phase-7.md) (validation + ADR 0012 to follow).
+
+---
+
 ## Later (after phase 5)
 
 ### D-13. Optional AI features — [§12]

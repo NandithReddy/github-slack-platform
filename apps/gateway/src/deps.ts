@@ -1,6 +1,6 @@
 import type { IdempotencyStore, RawPayloadStore } from '@ghsp/store';
 import type { QueueProducer } from '@ghsp/queue';
-import type { Logger } from '@ghsp/observability';
+import type { Logger, Metrics, Health } from '@ghsp/observability';
 
 export interface GatewaySecrets {
   slackSigningSecret: string;
@@ -14,6 +14,10 @@ export interface GatewayDeps {
   queue: QueueProducer;
   secrets: GatewaySecrets;
   logger: Logger;
+  /** Metrics registry for `/metrics` and request SLIs (phase 7). Optional for tests. */
+  metrics?: Metrics | undefined;
+  /** Readiness probes for `/readyz` (phase 7). Optional for tests. */
+  health?: Health | undefined;
   /** Injectable clock for deterministic timestamp tests. */
   now?: (() => number) | undefined;
   /**

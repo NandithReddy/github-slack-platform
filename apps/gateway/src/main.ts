@@ -1,5 +1,5 @@
 import { loadConfig } from '@ghsp/config';
-import { createLogger } from '@ghsp/observability';
+import { createLogger, createMetrics, createHealth } from '@ghsp/observability';
 import {
   createDynamoClient,
   createS3Client,
@@ -80,6 +80,14 @@ async function main(): Promise<void> {
       githubWebhookSecret: config.GITHUB_WEBHOOK_SECRET,
     },
     logger,
+    metrics: createMetrics(),
+    // Readiness: the queue must be reachable, or the gateway cannot do its one job (enqueue).
+    health: createHealth({
+      sqs: async () => {
+        await resolveQueueUrls(sqs);
+        return true;
+      },
+    }),
     resolveBotToken,
     openModal,
   };

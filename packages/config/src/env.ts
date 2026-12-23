@@ -79,6 +79,10 @@ export const EnvSchema = z.object({
     .default('true')
     .transform((v) => v === 'true'),
   SCHEDULER_TICK_MS: z.coerce.number().int().positive().default(5000),
+
+  // Operate (phase 7): optional ops HTTP port for the workers' health/readiness/metrics surface.
+  // Unset = the worker does not start an ops server (fine for local single-process runs).
+  OPS_PORT: z.coerce.number().int().positive().optional(),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

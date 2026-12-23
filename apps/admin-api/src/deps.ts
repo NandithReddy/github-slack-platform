@@ -1,5 +1,5 @@
 import type { Vault } from '@ghsp/store';
-import type { Logger } from '@ghsp/observability';
+import type { Logger, Metrics, Health } from '@ghsp/observability';
 import type { AdminStore } from './store.js';
 import type { SlackOAuthClient, GitHubUserClient, GitHubAppClient } from './oauth-clients.js';
 
@@ -25,6 +25,10 @@ export interface AdminDeps {
   githubApp: GitHubAppClient;
   config: AdminConfig;
   logger: Logger;
+  /** Metrics registry rendered at `GET /metrics` (phase 7). */
+  metrics: Metrics;
+  /** Liveness/readiness probes for `GET /healthz` and `GET /readyz` (phase 7). */
+  health: Health;
   /** Injectable clock for deterministic state signing/verification tests. */
   now?: (() => number) | undefined;
 }

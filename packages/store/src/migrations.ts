@@ -199,10 +199,20 @@ CREATE POLICY approver_isolation ON approver
   WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
 `;
 
+// Phase 7: tamper-evident audit log (REVIEW S3-4). Each row stores the hash of the previous row for
+// its tenant (`prev_hash`) and its own `row_hash`, forming a per-tenant SHA-256 chain. Any insert,
+// edit, delete or reorder breaks the chain and is caught by `verifyAuditChain`. Columns are added
+// nullable so the migration is non-destructive; new appends always populate them.
+const AUDIT_HASH_CHAIN = `
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS prev_hash text;
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS row_hash text;
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { id: '0001_core_tables', sql: CORE_TABLES },
   { id: '0002_rls', sql: RLS },
   { id: '0003_subscriptions', sql: SUBSCRIPTIONS },
   { id: '0004_policy_and_audit', sql: POLICY_AND_AUDIT },
   { id: '0005_deploy_approvals', sql: DEPLOY_APPROVALS },
+  { id: '0006_audit_hash_chain', sql: AUDIT_HASH_CHAIN },
 ];

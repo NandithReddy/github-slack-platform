@@ -116,6 +116,22 @@ the unfurl cache) and the DLQ-replay operator tool. Date: 2026-12-22.
 | I9 | **Information disclosure** via shared Redis across tenants | One tenant's keys collide with another's, leaking state | Keys are namespaced per concern and carry the tenant/channel id; Redis holds only pacing counters, coalesce versions and unfurl-cache values (already-authorized content) with TTLs — ADR 0011 | Done |
 | D10 | **Split-brain scheduler** running a job on every instance | Each instance's `setInterval` fires the sweep, duplicating work | Durable scheduler gated by a Postgres advisory leader lock (`pg_try_advisory_lock`), taken per tick: only the holder runs due jobs — ADR 0011 | Done + tested |
 
+## Phase 7 — operate
+
+Scope added: tamper-evident audit log (per-tenant SHA-256 hash chain), health/readiness/metrics
+across services, a token-guarded admin surface + read-only dashboard, runbooks and an on-call drill.
+This phase is also the **consolidated threat-model review** across all phases (ARCHITECTURE §11) —
+the per-phase tables above are reaffirmed, and the automated `/security-review` outcome is recorded
+in docs/validation/phase-7.md (gate: no open high findings). New assets: the audit chain hashes, the
+metrics surface, and the admin bearer. Date: 2026-12-23.
+
+| # | Threat | Vector | Mitigation (phase 7) | Status |
+| --- | --- | --- | --- | --- |
+| T7 | **Tampering** with the audit trail (S3-4) | A row is edited, deleted or reordered via direct DB access to hide or forge an action | Per-tenant SHA-256 hash chain (`prev_hash` → `row_hash`); `verifyAuditChain` detects any edit/delete/reorder; appends serialized by a per-tenant advisory lock — ADR 0012 | Done + tested |
+| I10 | **Information disclosure** via the admin/metrics surface | An unauthenticated caller reads audit data, approvers, policy or subscriptions | Every `/admin/*` data endpoint is constant-time bearer-guarded; `/metrics` and `/readyz` carry no tenant secrets (counters + reachability only); the dashboard holds the token only in the operator's browser tab | Done + tested |
+| E8 | **Elevation** by forging the admin bearer | Guessing or timing the admin token | Constant-time compare (`timingSafeEqual`) with length check; token is a config secret, never logged (redaction) | Done + tested |
+| D11 | **DoS** via an unauthenticated readiness/metrics probe | Hammering `/readyz` runs dependency checks | Cheap checks (a `SELECT 1`, a Redis `GET`, an SQS `GetQueueUrl`); no tenant data; rate-limiting/WAF is a deployment concern (ARCHITECTURE §10) | Accepted (local) |
+
 ## Residual / follow-ups
 
 - **Per-tenant fairness and rate limiting** (REVIEW S2-1), **coalescing** of rapid events, and the
@@ -131,8 +147,9 @@ the unfurl cache) and the DLQ-replay operator tool. Date: 2026-12-22.
   locally only; add Postgres + LocalStack service containers to CI.
 - **Slack `event_id` stability across retries** not vendor-documented (RESEARCH §3): dedupe still
   keyed on `event_id`; state-based rendering keeps any slip harmless.
-- **Audit tamper-evidence** (REVIEW S3-4): `audit_log` is append-only but not yet hash-chained;
-  deferred to phase 7.
+- **Audit tamper-evidence** (REVIEW S3-4): **done in phase 7** (ADR 0012) — per-tenant SHA-256 hash
+  chain with `verifyAuditChain`, exercised by `audit-chain.int.test.ts` and the admin verify
+  endpoint.
 - **Action message-update race** (ADR 0009): the courtesy `chat.update` after an action can briefly
   race the authoritative webhook re-render; the state-version guard (S1-4) makes the final state
   correct, so the window is cosmetic.

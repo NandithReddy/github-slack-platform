@@ -364,7 +364,11 @@ outbound calls, so one ID traces a GitHub webhook to the Slack message it produc
 
 - **Logs:** structured JSON with `request_id`, `tenant_id`, `event_type`, outcome and duration;
   secrets redacted.
-- **Metrics:** OpenTelemetry to your metrics backend (CloudWatch, Prometheus or Datadog).
+- **Metrics:** every service exposes `GET /metrics` in Prometheus text from an in-process registry
+  (`@ghsp/observability` `createMetrics`, phase 7, ADR 0012); a hosted scrape target / dashboards are
+  a deployment concern (ADR 0001). The OpenTelemetry seam remains for a backend when deployed.
+- **Health:** `GET /healthz` (liveness) and `GET /readyz` (readiness over Postgres/Redis/SQS checks)
+  on every service; workers serve these on `OPS_PORT` (phase 7).
 - **Traces:** OpenTelemetry spans across gateway, queue, worker, Slack API and GitHub API.
 
 ### Service level indicators and alerts
@@ -381,13 +385,20 @@ outbound calls, so one ID traces a GitHub webhook to the Slack message it produc
 
 ### Operations
 
-- Dashboards per tenant and per component; an admin page for subscription health and recent
-  deliveries.
-- Runbooks for: dead-letter replay, token revocation, tenant suspension, Slack or GitHub
-  outage, and key rotation.
+- A read-only admin **dashboard** (`admin-api` `GET /admin/dashboard`) for health and a tenant's
+  audit trail, plus token-guarded JSON endpoints for audit export/verify, approvers, policy and
+  subscriptions (phase 7, ADR 0012). Hosted per-tenant/per-component dashboards remain a deployment
+  concern.
+- **Runbooks** (`docs/runbooks/`) for: the on-call drill, dead-letter replay, Slack/GitHub outage,
+  audit verification, secret/key rotation, and tenant export/erase (phase 7).
+- **Audit log is tamper-evident:** a per-tenant SHA-256 hash chain with a `verifyAuditChain` verifier
+  and an admin verify endpoint (phase 7, ADR 0012, REVIEW S3-4).
+- **On-call drill:** `scripts/oncall-drill.ts` (readiness + DLQ-replay recovery + audit verify) plus
+  the `scripts/loadtest.ts --outage` drain; the gate is the drill passing and `/security-review`
+  having no open high findings.
 - On-call rotation with paging only for user-impacting alerts; everything else becomes a ticket.
-- Feature flags for risky changes; canary deploys with automatic rollback on error-rate
-  regression.
+- Feature flags for risky changes; **canary deploys with automatic rollback remain reference-only**
+  (a deployment-pipeline concern, ADR 0001), as does an external penetration test.
 - Synthetic check: a scheduled test event through the full path into a test channel.
 
 ## 9. Tech stack, repo structure and APIs

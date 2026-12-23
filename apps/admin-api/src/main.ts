@@ -1,5 +1,5 @@
 import { loadConfig } from '@ghsp/config';
-import { createLogger } from '@ghsp/observability';
+import { createLogger, createMetrics, createHealth } from '@ghsp/observability';
 import { createKmsClient, createVault, createPgPool, runMigrations } from '@ghsp/store';
 import { createAdminServer } from './server.js';
 import { createPgStore } from './store.js';
@@ -45,9 +45,12 @@ async function main(): Promise<void> {
   await runMigrations(pool);
 
   const publicBaseUrl = config.PUBLIC_BASE_URL as string;
+  const store = createPgStore(pool);
+  const metrics = createMetrics();
+  const health = createHealth({ postgres: () => store.ping() });
 
   const deps: AdminDeps = {
-    store: createPgStore(pool),
+    store,
     vault: createVault({ kms: createKmsClient(aws), keyId: config.KMS_TOKEN_KEY_ID }),
     slackOAuth: createSlackOAuthClient({
       clientId: config.SLACK_CLIENT_ID as string,
@@ -73,6 +76,8 @@ async function main(): Promise<void> {
       adminToken: config.ADMIN_API_TOKEN as string,
     },
     logger,
+    metrics,
+    health,
   };
 
   const port = Number(process.env['PORT'] ?? 8081);

@@ -11,6 +11,9 @@ importers:
       '@aws-sdk/client-sqs':
         specifier: 3.1195.0
         version: 3.1195.0
+      '@ghsp/observability':
+        specifier: workspace:*
+        version: link:packages/observability
       '@ghsp/queue':
         specifier: workspace:*
         version: link:packages/queue
@@ -20,6 +23,9 @@ importers:
       '@ghsp/resilience':
         specifier: workspace:*
         version: link:packages/resilience
+      '@ghsp/store':
+        specifier: workspace:*
+        version: link:packages/store
       '@types/node':
         specifier: 22.10.5
         version: 22.10.5

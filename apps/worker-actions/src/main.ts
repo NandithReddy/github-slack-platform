@@ -6,7 +6,13 @@ import {
 } from '@aws-sdk/client-sqs';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { loadConfig } from '@ghsp/config';
-import { createLogger, type Logger } from '@ghsp/observability';
+import {
+  createLogger,
+  createMetrics,
+  createHealth,
+  createOpsServer,
+  type Logger,
+} from '@ghsp/observability';
 import { parseEnvelope, isDeployActionId } from '@ghsp/core';
 import { createSqsClient, resolveQueueUrls } from '@ghsp/queue';
 import { createRedisClient, type RedisLike } from '@ghsp/redis';
@@ -223,19 +229,49 @@ async function main(): Promise<void> {
     scheduler.start(config.SCHEDULER_TICK_MS);
   }
 
+  // Operate (phase 7): metrics + health; an ops HTTP surface when OPS_PORT is set.
+  const metrics = createMetrics();
+  const health = createHealth({
+    postgres: async () => {
+      await pool.query('SELECT 1');
+      return true;
+    },
+    redis: async () => {
+      await redis.get('__health__');
+      return true;
+    },
+    sqs: async () => {
+      await resolveQueueUrls(sqs);
+      return true;
+    },
+  });
+  if (config.OPS_PORT !== undefined) {
+    createOpsServer({ metrics, health, logger }).listen(config.OPS_PORT, () =>
+      logger.info({ port: config.OPS_PORT }, 'worker-actions ops server listening'),
+    );
+  }
+  const messages = metrics.counter('ghsp_actions_messages_total', 'action messages by outcome');
+
   logger.info({ queues: ['interactive'] }, 'worker-actions listening');
-  await pollLoop(sqs, urls.interactive, logger, (m) =>
-    dispatch(
-      m,
-      s3,
-      config.S3_RAW_PAYLOAD_BUCKET,
-      actionDeps,
-      commandDeps,
-      deployDeps,
-      unfurlDeps,
-      logger,
-    ),
-  );
+  await pollLoop(sqs, urls.interactive, logger, async (m) => {
+    try {
+      const requeue = await dispatch(
+        m,
+        s3,
+        config.S3_RAW_PAYLOAD_BUCKET,
+        actionDeps,
+        commandDeps,
+        deployDeps,
+        unfurlDeps,
+        logger,
+      );
+      messages.inc(1, { outcome: requeue === undefined ? 'processed' : 'requeued' });
+      return requeue;
+    } catch (err) {
+      messages.inc(1, { outcome: 'failed' });
+      throw err;
+    }
+  });
 }
 
 /** Advisory-lock key for the worker-actions scheduler leader election (distinct from migrations). */

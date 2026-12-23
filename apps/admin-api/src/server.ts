@@ -23,7 +23,7 @@ async function onRequest(
     const path = qIndex === -1 ? url : url.slice(0, qIndex);
     const query = qIndex === -1 ? '' : url.slice(qIndex + 1);
 
-    const rawBody = method === 'POST' ? await readBody(req) : Buffer.alloc(0);
+    const rawBody = method === 'POST' || method === 'PUT' ? await readBody(req) : Buffer.alloc(0);
 
     const headers: Record<string, string | undefined> = {};
     for (const [key, value] of Object.entries(req.headers)) {
