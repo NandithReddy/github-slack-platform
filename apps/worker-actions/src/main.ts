@@ -9,12 +9,15 @@ import { loadConfig } from '@ghsp/config';
 import { createLogger, type Logger } from '@ghsp/observability';
 import { parseEnvelope, isDeployActionId } from '@ghsp/core';
 import { createSqsClient, resolveQueueUrls } from '@ghsp/queue';
+import { createRedisClient, type RedisLike } from '@ghsp/redis';
+import { createScheduler } from '@ghsp/resilience';
 import {
   createS3Client,
   createKmsClient,
   createPgPool,
   createVault,
   withTenant,
+  withLeaderLock,
   findTenantBySlackTeam,
   getPolicy,
   appendAudit,
@@ -184,9 +187,10 @@ async function main(): Promise<void> {
     logger,
   };
 
-  // Process-local TTL cache for unfurls. A shared Redis cache (REDIS_URL) is the multi-instance
-  // backing — a phase-6 swap behind this same CacheStore interface.
-  const cache = createMemoryCache();
+  // Redis-backed unfurl cache (phase 6, §8): multi-instance de-duplication behind the same
+  // CacheStore interface the in-memory cache used to satisfy.
+  const redis = createRedisClient(config.REDIS_URL);
+  const cache = createRedisCache(redis, 'unfurl');
   const unfurlDeps: UnfurlDeps = {
     resolveTenant,
     userTokenFor,
@@ -205,12 +209,19 @@ async function main(): Promise<void> {
     slackFor,
     logger,
   };
-  const sweepTimer = setInterval(() => {
-    void sweepExpiredApprovals(sweepDeps, new Date()).catch((err: unknown) =>
-      logger.error({ err }, 'deploy approval sweep failed'),
+  // Durable scheduler (phase 6, §7): the deploy-approval expiry sweep runs on a single instance via
+  // a Postgres advisory leader lock, replacing the per-instance setInterval.
+  if (config.SCHEDULER_ENABLED) {
+    const scheduler = createScheduler({
+      leaderLock: (work) => withLeaderLock(pool, SCHEDULER_LOCK_KEY, work),
+      now: () => Date.now(),
+      logger,
+    });
+    scheduler.register('deploy-approval-expiry', 60_000, () =>
+      sweepExpiredApprovals(sweepDeps, new Date()).then(() => undefined),
     );
-  }, 60_000);
-  sweepTimer.unref();
+    scheduler.start(config.SCHEDULER_TICK_MS);
+  }
 
   logger.info({ queues: ['interactive'] }, 'worker-actions listening');
   await pollLoop(sqs, urls.interactive, logger, (m) =>
@@ -227,22 +238,17 @@ async function main(): Promise<void> {
   );
 }
 
-/** A tiny in-process TTL cache implementing the unfurl `CacheStore`. */
-function createMemoryCache(): CacheStore {
-  const store = new Map<string, { value: string; expiresAtMs: number }>();
+/** Advisory-lock key for the worker-actions scheduler leader election (distinct from migrations). */
+const SCHEDULER_LOCK_KEY = 606060;
+
+/** A Redis-backed TTL cache implementing the unfurl `CacheStore` (phase 6, §8). */
+function createRedisCache(redis: RedisLike, prefix: string): CacheStore {
   return {
-    get(key) {
-      const hit = store.get(key);
-      if (!hit) return Promise.resolve(undefined);
-      if (hit.expiresAtMs <= Date.now()) {
-        store.delete(key);
-        return Promise.resolve(undefined);
-      }
-      return Promise.resolve(hit.value);
+    async get(key) {
+      return (await redis.get(`${prefix}:${key}`)) ?? undefined;
     },
-    set(key, value, ttlSeconds) {
-      store.set(key, { value, expiresAtMs: Date.now() + ttlSeconds * 1000 });
-      return Promise.resolve();
+    async set(key, value, ttlSeconds) {
+      await redis.set(`${prefix}:${key}`, value, { ex: ttlSeconds });
     },
   };
 }

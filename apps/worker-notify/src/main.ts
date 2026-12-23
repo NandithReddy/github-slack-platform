@@ -9,6 +9,15 @@ import { loadConfig } from '@ghsp/config';
 import { createLogger, type Logger } from '@ghsp/observability';
 import { parseEnvelope } from '@ghsp/core';
 import { createSqsClient, resolveQueueUrls } from '@ghsp/queue';
+import { createRedisClient } from '@ghsp/redis';
+import {
+  createCircuitBreaker,
+  createRateLimiter,
+  createBackpressureGate,
+  createCoalescer,
+  createConcurrencyLimiter,
+  type ConcurrencyLimiter,
+} from '@ghsp/resilience';
 import {
   createDynamoClient,
   createS3Client,
@@ -58,6 +67,34 @@ async function main(): Promise<void> {
   const slackFor = async (tenantId: string): Promise<SlackClient> =>
     getSlackForTenant(tenantId, pool, vault, slackCache);
 
+  // Phase 6 resilience: shared Redis, a per-downstream Slack breaker, per-channel + per-tenant
+  // token buckets behind one backpressure gate, a coalescer, and a per-tenant concurrency cap.
+  const redis = createRedisClient(config.REDIS_URL);
+  const slackBreaker = createCircuitBreaker({
+    failureThreshold: config.BREAKER_FAILURE_THRESHOLD,
+    cooldownMs: config.BREAKER_COOLDOWN_MS,
+    now: () => Date.now(),
+  });
+  const gate = createBackpressureGate({
+    breaker: slackBreaker,
+    channelLimiter: createRateLimiter(redis, 'rl:chan'),
+    tenantLimiter: createRateLimiter(redis, 'rl:tenant'),
+    channelBucket: {
+      capacity: config.RL_CHANNEL_CAPACITY,
+      refillPerSec: config.RL_CHANNEL_REFILL_PER_SEC,
+    },
+    tenantBucket: {
+      capacity: config.RL_TENANT_CAPACITY,
+      refillPerSec: config.RL_TENANT_REFILL_PER_SEC,
+    },
+    openRetrySeconds: Math.ceil(config.BREAKER_COOLDOWN_MS / 1000),
+  });
+  const coalescer = createCoalescer(redis, { windowMs: config.COALESCE_WINDOW_MS });
+  const concurrency = createConcurrencyLimiter(redis, {
+    cap: config.TENANT_CONCURRENCY_CAP,
+    leaseMs: config.TENANT_CONCURRENCY_LEASE_MS,
+  });
+
   const notifyDeps: NotifyDeps = {
     listSubscriptions: (tenantId, repo, eventType) =>
       withTenant(pool, tenantId, (c) =>
@@ -68,6 +105,8 @@ async function main(): Promise<void> {
     threadMap,
     slackFor,
     logger,
+    gate,
+    coalescer,
   };
 
   const deployDeps: DeployRequestDeps = {
@@ -85,8 +124,45 @@ async function main(): Promise<void> {
 
   logger.info({ queues: ['notification'] }, 'worker-notify listening');
   await pollLoop(sqs, urls.notification, logger, (m) =>
-    dispatch(m, s3, config.S3_RAW_PAYLOAD_BUCKET, notifyDeps, deployDeps, logger),
+    withConcurrency(m, concurrency, logger, () =>
+      dispatch(m, s3, config.S3_RAW_PAYLOAD_BUCKET, notifyDeps, deployDeps, logger),
+    ),
   );
+}
+
+/** Short bounded requeue delay when a tenant is at its concurrency cap (fairness, S2-1). */
+const CONCURRENCY_REQUEUE_SECONDS = 2;
+
+/**
+ * Claim a per-tenant concurrency slot before dispatching (fairness, S2-1). If the tenant is at its
+ * cap the message is requeued with a short delay so another tenant's work can run — one tenant's
+ * flood backs up in the queue instead of starving the worker pool.
+ */
+async function withConcurrency(
+  message: QueueMessage,
+  concurrency: ConcurrencyLimiter,
+  logger: Logger,
+  run: () => Promise<number | undefined>,
+): Promise<number | undefined> {
+  let tenantId: string | null = null;
+  try {
+    tenantId = parseEnvelope(message.envelope).tenant_id;
+  } catch {
+    // Unparseable envelope: let dispatch surface the error (and DLQ it) without a claim.
+    return run();
+  }
+  if (tenantId === null) return run();
+
+  const claimed = await concurrency.acquire(tenantId);
+  if (!claimed) {
+    logger.warn({ tenant_id: tenantId }, 'tenant at concurrency cap; requeue');
+    return CONCURRENCY_REQUEUE_SECONDS;
+  }
+  try {
+    return await run();
+  } finally {
+    await concurrency.release(tenantId);
+  }
 }
 
 /** One message's work. Returns a requeue delay (seconds) when rate-limited, else `undefined`. */

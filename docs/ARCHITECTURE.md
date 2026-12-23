@@ -311,23 +311,28 @@ variable-cost work behind a queue that workers drain at the speed Slack and GitH
 - **Queues:** one event queue per priority (interactive, notification, bulk) so a flood of CI
   events cannot delay a button click. Dead-letter queue on each.
 - **Workers:** autoscaled on queue depth and message age, not CPU.
-- **Ordering:** partition by `tenant_id` + `resource_key` (FIFO message group) so events for one
-  pull request apply in order while different pull requests run in parallel.
+- **Ordering:** **standard** queues, not FIFO (ADR 0011, resolving O-7). Order is reconciled from a
+  monotonic `state_version` per resource — the `thread_map` version guard makes an out-of-order or
+  duplicated delivery idempotent at the Slack message — so no FIFO message group is needed.
 - **Hot tenants:** per-tenant concurrency caps and token buckets so one organization cannot
-  starve the rest.
+  starve the rest (implemented in phase 6 — `@ghsp/resilience`, ADR 0011, REVIEW S2-1).
 
 ### Reliability patterns
 
 - At-least-once delivery with idempotency: the delivery ID is written to the `idempotency`
   table with a conditional put before processing.
 - Retries with exponential backoff and jitter; poison messages go to the dead-letter queue
-  after a fixed attempt count, with an admin replay tool.
+  after a fixed attempt count, with an admin replay tool (`replayDeadLetters` + `replay-cli`,
+  phase 6, ADR 0011).
 - Circuit breakers per downstream (Slack Web API, GitHub API) so an outage backs work up in
-  the queue instead of burning retries.
+  the queue instead of burning retries (implemented in phase 6 behind the backpressure gate on the
+  notification posting path, ADR 0011).
 - Graceful degradation: if Slack is down, events wait in the queue (retention set to days); if
   GitHub is down, Slack actions return a clear "try again" message.
 - GitHub delivery recovery: a scheduled job lists failed webhook deliveries through the GitHub
-  API and redelivers them.
+  API and redelivers them. Scheduled jobs run on the durable scheduler (Postgres advisory leader
+  lock) so a single instance runs each job (phase 6, ADR 0011); the delivery-recovery job itself is
+  a registered seam.
 - Multi-AZ everywhere; define recovery objectives (suggested: RPO under 5 minutes, RTO under 1
   hour) and rehearse restore from backup.
 
@@ -344,7 +349,11 @@ variable-cost work behind a queue that workers drain at the speed Slack and GitH
 
 At the 500 events per second burst target, the gateway needs only a few small containers; the
 ceiling is Slack's per-channel message rate, which is why coalescing, threading and filtering
-are core features rather than polish.
+are core features rather than polish. Phase 6 implements the per-channel + per-tenant token buckets,
+coalescing, concurrency caps and circuit breakers behind `@ghsp/resilience` (ADR 0011); the local
+500 eps load test confirms the per-channel bucket is the governing factor, with p95 well under the
+3 s target at realistic channel fan-out and zero loss through a simulated Slack outage
+(docs/validation/phase-6.md).
 
 ## 8. Observability and operations
 
@@ -434,7 +443,9 @@ github-slack-platform/
     slack-client/   # Web API wrapper: limiter, retries, Block Kit builders
     github-client/  # App auth, Octokit wrapper: ETag cache, retries
     store/          # Postgres, DynamoDB, Redis access, tenant scoping
-    queue/          # SQS producer and consumer abstractions
+    queue/          # SQS producer and consumer abstractions; DLQ replay
+    redis/          # RedisLike surface over ioredis + in-memory fake (phase 6)
+    resilience/     # token buckets, circuit breaker, concurrency cap, coalescer, scheduler, gate
     observability/  # logger, metrics, tracing, request_id
     config/         # typed env and secret loading
   infra/

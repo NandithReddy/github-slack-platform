@@ -1,6 +1,7 @@
 import type { EventEnvelope } from '@ghsp/core';
 import type { ThreadKey, ThreadMapStore } from '@ghsp/store';
 import { type SlackClient, SlackRateLimitedError, isMembershipError } from '@ghsp/slack-client';
+import { Backpressure } from '@ghsp/resilience';
 import type { NotifyDeps } from './deps.js';
 import { extractPullRequest, matchesFilters, type PrState } from './github-payload.js';
 import { renderPullRequest, renderReply } from './render.js';
@@ -12,7 +13,9 @@ export interface NotifyResult {
   repliesPosted: number;
   skippedStale: number;
   skippedNoMembership: number;
-  /** Set when a Slack 429 was hit; the consumer requeues the message after this delay. */
+  /** Set when the resource version was already rendered within the coalesce window. */
+  coalesced: boolean;
+  /** Set when a Slack 429 or backpressure was hit; the consumer requeues after this delay. */
   rateLimited?: { retryAfterSeconds: number };
 }
 
@@ -24,6 +27,7 @@ function emptyResult(): NotifyResult {
     repliesPosted: 0,
     skippedStale: 0,
     skippedNoMembership: 0,
+    coalesced: false,
   };
 }
 
@@ -48,33 +52,61 @@ export async function handleNotification(
   const subs = await deps.listSubscriptions(tenantId, pr.fullName, eventSegment);
   if (subs.length === 0) return result;
 
-  const slack = await deps.slackFor(tenantId);
   const stateVersion = pr.stateVersionMs > 0 ? pr.stateVersionMs : envelope.state_version;
+  const resourceKey = `pr:${pr.fullName}#${pr.number}`;
+
+  // Coalesce (S1/§3): if this resource version was already rendered within the dedupe window,
+  // suppress the redundant edit. Ordering across channels is still guarded per-channel below.
+  if (deps.coalescer && !(await deps.coalescer.shouldRender(resourceKey, stateVersion))) {
+    result.coalesced = true;
+    return result;
+  }
+
+  const slack = await deps.slackFor(tenantId);
 
   for (const sub of subs) {
     if (!matchesFilters(sub.filters, pr)) continue;
     result.channels += 1;
-    const key: ThreadKey = {
-      tenantId,
-      resourceKey: `pr:${pr.fullName}#${pr.number}`,
-      channelId: sub.channelId,
-    };
+    const key: ThreadKey = { tenantId, resourceKey, channelId: sub.channelId };
+
+    // Admission control (§1/§2/§5): breaker + per-channel + per-tenant buckets. A refusal requeues.
+    try {
+      await deps.gate?.check(tenantId, sub.channelId);
+    } catch (err) {
+      if (err instanceof Backpressure) {
+        recordRequeue(result, err.retryAfterSeconds);
+        deps.logger.warn(
+          { channel: sub.channelId, retry_after: err.retryAfterSeconds },
+          'backpressure; will requeue',
+        );
+        continue;
+      }
+      throw err;
+    }
+
     try {
       await deliverToChannel(key, pr, envelope.type, stateVersion, slack, deps.threadMap, result);
+      deps.gate?.recordSuccess();
     } catch (err) {
       if (err instanceof SlackRateLimitedError) {
-        const prev = result.rateLimited?.retryAfterSeconds ?? 0;
-        result.rateLimited = { retryAfterSeconds: Math.max(prev, err.retryAfterSeconds) };
+        // Throttling, not an outage: requeue but do not trip the breaker.
+        recordRequeue(result, err.retryAfterSeconds);
         deps.logger.warn(
           { channel: sub.channelId, retry_after: err.retryAfterSeconds },
           'slack rate limited; will requeue',
         );
         continue;
       }
+      deps.gate?.recordFailure();
       throw err;
     }
   }
   return result;
+}
+
+function recordRequeue(result: NotifyResult, retryAfterSeconds: number): void {
+  const prev = result.rateLimited?.retryAfterSeconds ?? 0;
+  result.rateLimited = { retryAfterSeconds: Math.max(prev, retryAfterSeconds) };
 }
 
 async function deliverToChannel(

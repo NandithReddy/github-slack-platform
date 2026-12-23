@@ -1,6 +1,7 @@
 import type { Logger } from '@ghsp/observability';
 import type { ThreadMapStore } from '@ghsp/store';
 import type { SlackClient } from '@ghsp/slack-client';
+import type { BackpressureGate, Coalescer } from '@ghsp/resilience';
 
 export interface MatchedSubscription {
   channelId: string;
@@ -24,4 +25,14 @@ export interface NotifyDeps {
   slackFor(tenantId: string): Promise<SlackClient>;
   logger: Logger;
   now?: (() => number) | undefined;
+  /**
+   * Backpressure gate (phase 6): admission control before each channel post — circuit breaker +
+   * per-channel + per-tenant token buckets. When absent (unit tests), posting is unthrottled.
+   */
+  gate?: BackpressureGate | undefined;
+  /**
+   * Event coalescer (phase 6): collapses a burst of updates for one resource to a single render.
+   * When absent, every matched event renders.
+   */
+  coalescer?: Coalescer | undefined;
 }

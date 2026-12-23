@@ -2,6 +2,7 @@ import type { Logger } from '@ghsp/observability';
 import type { ThreadKey, ThreadMapStore, ThreadEntry } from '@ghsp/store';
 import type { SlackClient, PostResult, Blocks } from '@ghsp/slack-client';
 import { buildEnvelope, type EventEnvelope } from '@ghsp/core';
+import type { BackpressureGate, Coalescer } from '@ghsp/resilience';
 import type { NotifyDeps, MatchedSubscription } from '../src/deps.js';
 
 export function fakeLogger(): Logger {
@@ -110,12 +111,54 @@ export function makeNotifyDeps(input: {
   subscriptions: MatchedSubscription[];
   slack: SlackClient;
   threadMap?: ThreadMapStore;
+  gate?: BackpressureGate;
+  coalescer?: Coalescer;
 }): NotifyDeps {
   return {
     listSubscriptions: () => Promise.resolve(input.subscriptions),
     threadMap: input.threadMap ?? makeThreadMap(),
     slackFor: () => Promise.resolve(input.slack),
     logger: fakeLogger(),
+    gate: input.gate,
+    coalescer: input.coalescer,
+  };
+}
+
+/**
+ * A fake backpressure gate: `admit` decides whether `check` throws. Records success/failure calls
+ * so a test can assert the breaker was (or was not) fed.
+ */
+export function fakeGate(admit: (tenantId: string, channelId: string) => void): BackpressureGate & {
+  successes: number;
+  failures: number;
+} {
+  const g = {
+    successes: 0,
+    failures: 0,
+    check: (tenantId: string, channelId: string): Promise<void> => {
+      admit(tenantId, channelId);
+      return Promise.resolve();
+    },
+    recordSuccess: (): void => {
+      g.successes += 1;
+    },
+    recordFailure: (): void => {
+      g.failures += 1;
+    },
+  };
+  return g;
+}
+
+/** A fake coalescer backed by a simple in-memory last-version map. */
+export function fakeCoalescer(): Coalescer {
+  const last = new Map<string, number>();
+  return {
+    shouldRender: (key: string, version: number): Promise<boolean> => {
+      const prev = last.get(key);
+      if (prev !== undefined && version <= prev) return Promise.resolve(false);
+      last.set(key, version);
+      return Promise.resolve(true);
+    },
   };
 }
 

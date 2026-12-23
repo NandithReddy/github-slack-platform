@@ -157,7 +157,13 @@ After verifying GitHub's gate semantics (O-2):
 Replace the §1 design targets (500 installs / 20k users / 500 eps) with real numbers.
 - **My recommendation for a personal demo:** scale the load test down to something provable on a
   laptop (e.g. **5 tenants, 50 eps burst**) and keep 500 eps as the *documented* production target.
-- **Decision:**
+- **Decision:** **Full 500 eps locally** (2026-12-22). The phase-6 load test drives the full
+  **500 eps** burst against local Docker + LocalStack; the §1 design targets stand. Validation
+  reports the measured p95 and states plainly where the local rig (LocalStack / a single laptop),
+  rather than the design, is the bottleneck. Full breadth of mechanisms built this phase (rate
+  limiting, coalescing, circuit breakers, per-tenant fairness, DLQ replay, durable scheduler,
+  Redis-backed unfurl cache). Implemented in phase 6 — see [validation](validation/phase-6.md),
+  [ADR 0011](adr/0011-scale-and-resilience.md).
 
 ---
 

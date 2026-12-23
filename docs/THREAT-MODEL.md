@@ -100,12 +100,30 @@ token used for the review callback. Date: 2026-12-22.
 | T5 | **Tampering**: forged or replayed approval action | A crafted `block_actions` value drives a decision, or a double-click sends the review twice | Slack signature verified at the gateway; the button carries only an opaque `approvalId` (repo/run/env read from the row); claim-before-review makes the GitHub call at-most-once, rolled back on failure — ADR 0010 | Done + tested |
 | D6 | **DoS**/state divergence from a timeout fight (S2-5) | A local auto-reject on timeout races GitHub's own gate state | Hold + expire with **notice**, never auto-reject; GitHub keeps its own gate state (D-11, RESEARCH §10) — ADR 0010 | Done + tested |
 
+## Phase 6 — scale and resilience
+
+Scope added: per-channel + per-tenant token buckets, a per-tenant concurrency cap, per-downstream
+circuit breakers, event coalescing, DLQ replay, a durable (leader-locked) scheduler, and a
+Redis-backed unfurl cache. New assets: the shared Redis instance (rate/fairness/coalesce state and
+the unfurl cache) and the DLQ-replay operator tool. Date: 2026-12-22.
+
+| # | Threat | Vector | Mitigation (phase 6) | Status |
+| --- | --- | --- | --- | --- |
+| D7 | **DoS**: one tenant starves others on a shared worker (S2-1) | A tenant floods events and monopolizes the consumer pool | Per-tenant Redis concurrency cap (claim-and-bound, safety lease); over-cap messages requeue so a flood backs up in the queue, not the pool — ADR 0011 | Done + tested |
+| D8 | **DoS**: hammering a failing downstream amplifies an outage | Slack/GitHub errors are retried hard, worsening the outage and burning rate budget | Per-downstream circuit breaker: opens on repeated failure, requeues while open, half-opens one probe; a 429 requeues without tripping it — ADR 0011 | Done + tested |
+| D9 | **Self-inflicted rate-limit** against Slack | Bursts exceed Slack's ~1 msg/s/channel or per-workspace method limits | Per-channel + per-tenant Redis token buckets pace posts; a denied token requeues (never drops); Slack `Retry-After` also backs off — ADR 0011 | Done + tested |
+| T6 | **Tampering/abuse** of the DLQ-replay tool | Replaying the wrong queue, or an unbounded loop on a poison message | Replay is bounded by `max`, send-before-delete (at-least-once), per-priority; an operator-run CLI, not an inbound path — ADR 0011 | Done + tested |
+| I9 | **Information disclosure** via shared Redis across tenants | One tenant's keys collide with another's, leaking state | Keys are namespaced per concern and carry the tenant/channel id; Redis holds only pacing counters, coalesce versions and unfurl-cache values (already-authorized content) with TTLs — ADR 0011 | Done |
+| D10 | **Split-brain scheduler** running a job on every instance | Each instance's `setInterval` fires the sweep, duplicating work | Durable scheduler gated by a Postgres advisory leader lock (`pg_try_advisory_lock`), taken per tick: only the holder runs due jobs — ADR 0011 | Done + tested |
+
 ## Residual / follow-ups
 
 - **Per-tenant fairness and rate limiting** (REVIEW S2-1), **coalescing** of rapid events, and the
-  per-channel token bucket: phase 6. Phase 3 requeues on 429 but does not yet coalesce.
+  per-channel token bucket: **done in phase 6** (ADR 0011) — concurrency cap + token buckets +
+  coalescer, exercised by the 500 eps load test.
 - **Rate-limited first-post latency**: a 429 on the very first post waits out the `thread_map`
-  claim lease before retrying (ADR 0007); bounded, revisited with the phase-6 limiter.
+  claim lease before retrying (ADR 0007); bounded, and now also fronted by the phase-6 per-channel
+  token bucket so the first post is paced before it can 429.
 - **Gateway → admin-api uninstall wiring**: endpoints exist and are tested; connect the Phase 1
   ingestion seam to them (or the worker) so teardown is end-to-end.
 - **Residency enforcement** (D-4): only a seam today; region-aware routing/storage deferred.
@@ -120,10 +138,15 @@ token used for the review callback. Date: 2026-12-22.
   correct, so the window is cosmetic.
 - **Modal fast-path latency** (S1-1): the gateway's synchronous `views.open` must stay a single
   call inside the 3-second budget; measured in validation, revisit if a token fetch slows it.
-- **Unfurl cache is process-local** (ADR 0010): multi-instance de-duplication needs the Redis-backed
-  `CacheStore`; a trivial swap, deferred to phase 6.
-- **Approval expiry is a periodic in-worker sweep** (ADR 0010): a durable scheduler replaces it in
-  phase 6; a worker outage pauses expiry (the record and GitHub gate are unaffected).
+- **Unfurl cache is process-local** (ADR 0010): **resolved in phase 6** — the `CacheStore` is now
+  Redis-backed for multi-instance de-duplication (ADR 0011).
+- **Approval expiry is a periodic in-worker sweep** (ADR 0010): **resolved in phase 6** — the sweep
+  runs in the durable, leader-locked scheduler (ADR 0011), so only one instance runs it; a worker
+  outage still pauses expiry (the record and GitHub gate are unaffected), now only until another
+  instance wins the lock.
+- **Interactive path is ungated** (ADR 0011): the backpressure gate is applied on the notification
+  posting path only, to keep slash-command/interaction responses low-latency; revisit if the
+  interactive queue needs the same protection.
 - **Deploy requester identity** depends on the approver being GitHub-linked to enforce SoD; an
   unlinked clicker is blocked outright, so SoD cannot be bypassed by not linking.
 - **TLS, WAF, network isolation**: deployment concerns (ARCHITECTURE §10), out of local scope.

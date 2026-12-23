@@ -57,6 +57,28 @@ export const EnvSchema = z.object({
 
   // Deploy approvals (phase 5): how long a gate waits before we expire it (hold + notice, D-11).
   DEPLOY_APPROVAL_WINDOW_SECONDS: z.coerce.number().int().positive().default(3600),
+
+  // Scale and resilience tunables (phase 6). Safe local-first defaults; see docs/adr/0011.
+  // Per-channel Slack posting: Slack paces chat.postMessage at ~1 msg/s/channel, so cap there.
+  RL_CHANNEL_CAPACITY: z.coerce.number().positive().default(3),
+  RL_CHANNEL_REFILL_PER_SEC: z.coerce.number().positive().default(1),
+  // Per-tenant outbound Slack calls (burst + sustained), protecting the tenant's Slack rate limits.
+  RL_TENANT_CAPACITY: z.coerce.number().positive().default(20),
+  RL_TENANT_REFILL_PER_SEC: z.coerce.number().positive().default(10),
+  // Per-tenant worker concurrency cap (fairness, S2-1) and the safety lease on a claimed slot.
+  TENANT_CONCURRENCY_CAP: z.coerce.number().int().positive().default(8),
+  TENANT_CONCURRENCY_LEASE_MS: z.coerce.number().int().positive().default(30_000),
+  // Circuit breaker per downstream (Slack/GitHub): consecutive failures to open; cooldown to probe.
+  BREAKER_FAILURE_THRESHOLD: z.coerce.number().int().positive().default(5),
+  BREAKER_COOLDOWN_MS: z.coerce.number().int().positive().default(10_000),
+  // Coalescing window: a burst of events for one resource converges to one message within this.
+  COALESCE_WINDOW_MS: z.coerce.number().int().positive().default(2000),
+  // Durable scheduler: enabled by default; tick cadence for runDue.
+  SCHEDULER_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  SCHEDULER_TICK_MS: z.coerce.number().int().positive().default(5000),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

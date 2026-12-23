@@ -49,4 +49,25 @@ describe('loadConfig', () => {
     const cfg = loadConfig({ ...base });
     expect(Object.isFrozen(cfg)).toBe(true);
   });
+
+  it('applies phase-6 resilience defaults', () => {
+    const cfg = loadConfig({ ...base });
+    expect(cfg.RL_CHANNEL_REFILL_PER_SEC).toBe(1);
+    expect(cfg.TENANT_CONCURRENCY_CAP).toBe(8);
+    expect(cfg.BREAKER_FAILURE_THRESHOLD).toBe(5);
+    expect(cfg.COALESCE_WINDOW_MS).toBe(2000);
+    expect(cfg.SCHEDULER_ENABLED).toBe(true);
+  });
+
+  it('coerces and overrides phase-6 tunables from strings', () => {
+    const cfg = loadConfig({
+      ...base,
+      TENANT_CONCURRENCY_CAP: '16',
+      BREAKER_COOLDOWN_MS: '20000',
+      SCHEDULER_ENABLED: 'false',
+    });
+    expect(cfg.TENANT_CONCURRENCY_CAP).toBe(16);
+    expect(cfg.BREAKER_COOLDOWN_MS).toBe(20000);
+    expect(cfg.SCHEDULER_ENABLED).toBe(false);
+  });
 });

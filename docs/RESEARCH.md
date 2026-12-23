@@ -270,7 +270,7 @@ resolves **O-2**.
 | O-4 | Slack **`conversations.join`** scope needed for the bot to self-join public channels; confirm private channels require manual invite. (REVIEW S2-4.) | Phase 3 | **[CONFIRMED 2026-12-22]** — see §9. `conversations.join` needs bot scope `channels:join`, **public channels only**; private channels require a manual invite. `chat:write.public` posts to un-joined public channels. |
 | O-5 | Slack **token rotation** (OAuth refresh tokens): opt-in mechanics and whether to enable. (REVIEW S3-2.) | Phase 2 | [OPEN] |
 | O-6 | Confirm the current **github.com** (not Enterprise-Server) wording for GitHub App auth and token lifetime, and the new token-format rollout status. | Phase 1 | **[CONFIRMED 2026-12-22]** — see §6 (now primary). 1-hour lifetime; `ghs_APPID_JWT` rollout; tokens opaque. |
-| O-7 | SQS **FIFO** per-message-group throughput and whether high-throughput FIFO mode is needed at 500 eps; LocalStack FIFO fidelity for local tests. (REVIEW S1-3.) | Phase 6 (design in phase 1) | [OPEN] |
+| O-7 | SQS **FIFO** per-message-group throughput and whether high-throughput FIFO mode is needed at 500 eps; LocalStack FIFO fidelity for local tests. (REVIEW S1-3.) | Phase 6 (design in phase 1) | **[RESOLVED 2026-12-22 — N/A]** The design uses **standard** queues + state reconciliation + a monotonic state-version guard (S1-3, ADR 0007), not FIFO, so per-message-group FIFO throughput does not apply. Ordering invariants are enforced by version, not the queue. Standard queues also sidestep LocalStack FIFO-fidelity concerns for the local load test. |
 
 ## Sources (quick list)
 

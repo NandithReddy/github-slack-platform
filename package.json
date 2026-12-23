@@ -18,6 +18,10 @@
     "format:check": "prettier --check ."
   },
   "devDependencies": {
+    "@aws-sdk/client-sqs": "3.1195.0",
+    "@ghsp/queue": "workspace:*",
+    "@ghsp/redis": "workspace:*",
+    "@ghsp/resilience": "workspace:*",
     "@types/node": "22.10.5",
     "@typescript-eslint/eslint-plugin": "8.19.1",
     "@typescript-eslint/parser": "8.19.1",
