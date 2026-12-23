@@ -57,8 +57,12 @@ export async function handleSlackEvents(
     request_id: requestId,
   });
 
+  // `link_shared` is Slack-inbound and user-facing (someone pasted a link and expects a quick
+  // preview), so it goes on the interactive queue, which worker-actions — the sole consumer of all
+  // Slack-inbound work — drains for the unfurl pipeline (ADR 0010). Other events go to notification.
+  const priority = type === 'link_shared' ? 'interactive' : 'notification';
   try {
-    await deps.queue.enqueue('notification', envelope, {
+    await deps.queue.enqueue(priority, envelope, {
       inlineBody: offload.inline ? req.rawBody.toString('utf8') : undefined,
     });
   } catch (err) {

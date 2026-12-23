@@ -219,12 +219,53 @@ read **2026-12-22**; resolves O-4 / REVIEW S2-4.)
 
 ---
 
+## 10. GitHub deployment protection rules — custom gate callback (phase 5)
+
+Verified 2026-12-22 against GitHub docs (REST "Review custom deployment protection rules for a
+workflow run"; webhook events page `deployment_protection_rule`; "Managing environments"). This
+resolves **O-2**.
+
+- **Trigger + payload.** When a workflow run reaches an environment gated by a **custom deployment
+  protection rule** supplied by a GitHub App, GitHub sends a `deployment_protection_rule` webhook.
+  The payload carries `environment`, `event` (the triggering event), `deployment_callback_url` ("The
+  URL to review the deployment protection rule."), `deployment` (the deploy request, may be null),
+  `pull_requests`, and the standard `installation`/`repository`/`sender`. The app needs at least
+  **read** on the "Deployments" repository permission (our manifest grants `deployments: write`).
+- **Responding (verbatim).** Approve or reject with
+  `POST /repos/{owner}/{repo}/actions/runs/{run_id}/deployment_protection_rule`. Body:
+  `environment_name` (string, **required**), `state` (`approved` | `rejected`), `comment`
+  ("Required when state is not provided"). Response is **204 No Content**. "GitHub Apps can only
+  review their own custom deployment protection rules." (People/teams use a different endpoint,
+  `.../pending_deployments`.) Requests pin `X-GitHub-Api-Version`.
+- **Timeout / no-response.** **Not documented.** Neither the REST page nor the environments page
+  states a maximum wait, a required-response window, or an auto-fail/auto-approve on no response for
+  **custom** protection rules. The only documented automatic failure is **environment deletion**
+  ("Any jobs currently waiting because of protection rules from the deleted environment will
+  automatically fail"). The `wait_timer` is a different gate type (a fixed delay, not a callback
+  timeout). **Implication:** a held callback can stay pending; our gate must set and enforce **its
+  own** expiry and must not assume GitHub will time it out. This is why **D-11 = hold + expire with
+  notice** (never auto-reject) is safe — it does not fight GitHub's gate state.
+- **Idempotency of the response.** Single-use vs. repeatable is **not documented**; treat the
+  callback as answer-once and make our send idempotent on our side (the `approval` record's terminal
+  state guards against a double send).
+
+## 11. Slack link unfurling for GitHub URLs (phase 5)
+
+- `link_shared` events require the `links:read` scope and configured unfurl domains; the app replies
+  with `chat.unfurl` (`links:write`). Our manifest already has `links:read`/`links:write` and
+  subscribes `link_shared`.
+- **Permission boundary (REVIEW S1-5 / D-10).** Unfurling must respect GitHub's visibility: a linked
+  user is shown content their **own** token can see; an **unlinked** user is shown **public** repos
+  only, with an ephemeral "connect GitHub" prompt for private links. The installation token is never
+  used to render private content to a user who may lack GitHub access.
+- Repeated pastes are de-duplicated with a short Redis cache keyed by the resolved resource.
+
 ## Open items to verify before the phase shown
 
 | # | Question | Needed before | Status |
 | --- | --- | --- | --- |
 | O-1 | Does a GitHub `304 Not Modified` (conditional request with ETag/If-None-Match) count against the **primary** rate limit? (Decides how aggressively we can refetch — REVIEW S2-2.) | Phase 3 | **[CONFIRMED 2026-12-22]** — see §8. An **authenticated** conditional GET returning `304` does **not** count against the primary limit; secondary-limit treatment undocumented. |
-| O-2 | GitHub **deployment protection rule** callback: required response window, and what happens on no response (stays pending vs. auto-fail). (REVIEW S2-5.) | Phase 5 | [OPEN] |
+| O-2 | GitHub **deployment protection rule** callback: required response window, and what happens on no response (stays pending vs. auto-fail). (REVIEW S2-5.) | Phase 5 | **[CONFIRMED 2026-12-22]** — see §10. Review endpoint + body confirmed; **no documented timeout** for custom-rule callbacks (the only documented auto-fail is environment deletion), so our gate enforces its own expiry (D-11 = hold + notice). |
 | O-3 | Slack Events API exact **retry schedule** and Delayed-Events 24h behavior, from Slack's own Events API page. (RESEARCH §3 is third-party.) | Phase 1 sign-off | **[CONFIRMED 2026-12-22]** — see §3 (primary). Residual: `event_id` stability across retries not explicitly documented. |
 | O-4 | Slack **`conversations.join`** scope needed for the bot to self-join public channels; confirm private channels require manual invite. (REVIEW S2-4.) | Phase 3 | **[CONFIRMED 2026-12-22]** — see §9. `conversations.join` needs bot scope `channels:join`, **public channels only**; private channels require a manual invite. `chat:write.public` posts to un-joined public channels. |
 | O-5 | Slack **token rotation** (OAuth refresh tokens): opt-in mechanics and whether to enable. (REVIEW S3-2.) | Phase 2 | [OPEN] |

@@ -127,7 +127,11 @@ Architecture default is **block** (ephemeral "connect GitHub" prompt).
   current doc's fallback) — **I do not recommend this**; it can show private GitHub data to users
   who lack GitHub access.
 - **My recommendation:** **A.**
-- **Decision:**
+- **Decision:** **A — public-only + connect prompt** (2026-12-22). Unlinked users get unfurls for
+  **public** repos only; a private link shows an ephemeral "connect GitHub to preview private links"
+  prompt instead of a card. The installation token is never used to render private content to a
+  Slack user who may lack GitHub access. Linked users unfurl as themselves (their token's
+  visibility). Implemented in phase 5 — see [validation](validation/phase-5.md).
 
 ### D-11. Deploy-approval timeout behavior — [NEW, REVIEW S2-5, RESEARCH O-2]
 After verifying GitHub's gate semantics (O-2):
@@ -135,7 +139,15 @@ After verifying GitHub's gate semantics (O-2):
   own behavior (don't auto-reject).
 - **Option B:** auto-**reject** on timeout (architecture's current default).
 - **My recommendation:** **A**, pending what O-2 shows about GitHub's required response.
-- **Decision:**
+- **Decision:** **A — hold + expire with notice** (2026-12-22). O-2 found GitHub documents **no**
+  timeout for custom deployment-protection-rule callbacks and no auto-fail except on environment
+  deletion, so our gate enforces **its own** expiry: when the configured window elapses we mark the
+  request expired and post a Slack notice, and we do **not** send a reject — GitHub's gate keeps its
+  own state. Timeout window is configurable. **Approver model:** a per-tenant/per-environment
+  **configured approver list** (Slack users/groups), and an approver may not be the requester
+  (separation of duties); approval runs as the approver's own GitHub token so GitHub's environment
+  reviewer rules still apply underneath. Implemented in phase 5 — see
+  [validation](validation/phase-5.md), [ADR 0010](adr/0010-unfurl-and-deploy-approvals.md).
 
 ---
 

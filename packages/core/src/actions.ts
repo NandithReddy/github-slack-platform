@@ -13,6 +13,22 @@ export const ACTION_IDS = {
 
 export type ActionId = (typeof ACTION_IDS)[keyof typeof ACTION_IDS];
 
+/**
+ * Deploy-approval buttons (phase 5, Flow D). The button `value` carries only the opaque
+ * `approvalId` (a `deploy_approval` row id); everything GitHub-authoritative — repo, run id,
+ * environment, callback — is read from that row, never trusted from the client.
+ */
+export const DEPLOY_ACTION_IDS = {
+  approve: 'gh_deploy_approve',
+  reject: 'gh_deploy_reject',
+} as const;
+
+export type DeployActionId = (typeof DEPLOY_ACTION_IDS)[keyof typeof DEPLOY_ACTION_IDS];
+
+export function isDeployActionId(value: string): value is DeployActionId {
+  return value === DEPLOY_ACTION_IDS.approve || value === DEPLOY_ACTION_IDS.reject;
+}
+
 export const ACTION_ID_VALUES: readonly ActionId[] = Object.values(ACTION_IDS);
 
 export function isActionId(value: string): value is ActionId {

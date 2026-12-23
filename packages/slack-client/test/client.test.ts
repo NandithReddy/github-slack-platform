@@ -108,4 +108,17 @@ describe('slack client', () => {
     expect(fetch.calls[0]?.url).toBe('https://hooks.slack/abc');
     expect(fetch.calls[0]?.body).toMatchObject({ response_type: 'ephemeral', text: 'done' });
   });
+
+  it('unfurl sends chat.unfurl with a JSON-encoded url→blocks map', async () => {
+    const fetch = fakeFetch([response(200, { ok: true })]);
+    const client = createSlackClient({ token: 'xoxb-x', fetch });
+    const blocks = [{ type: 'section', text: { type: 'mrkdwn', text: 'PR #42' } }];
+    await client.unfurl('C1', '123.456', { 'https://github.com/acme/web/pull/42': blocks });
+    expect(fetch.calls[0]?.url).toBe('https://slack.com/api/chat.unfurl');
+    const body = fetch.calls[0]?.body as { channel: string; ts: string; unfurls: string };
+    expect(body).toMatchObject({ channel: 'C1', ts: '123.456' });
+    expect(JSON.parse(body.unfurls)).toEqual({
+      'https://github.com/acme/web/pull/42': { blocks },
+    });
+  });
 });

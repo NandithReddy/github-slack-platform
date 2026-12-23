@@ -18,11 +18,14 @@ import {
   createVault,
   withTenant,
   listMatchingSubscriptions,
+  createApproval,
+  setApprovalMessage,
   type Vault,
 } from '@ghsp/store';
 import { createSlackClient, type SlackClient } from '@ghsp/slack-client';
 import type { Pool } from 'pg';
 import { handleNotification } from './notify.js';
+import { handleDeployRequest, type DeployRequestDeps } from './deploy-request.js';
 import type { NotifyDeps } from './deps.js';
 
 interface QueueMessage {
@@ -67,9 +70,22 @@ async function main(): Promise<void> {
     logger,
   };
 
+  const deployDeps: DeployRequestDeps = {
+    listSubscriptions: notifyDeps.listSubscriptions,
+    createApproval: (tenantId, input) =>
+      withTenant(pool, tenantId, (c) =>
+        createApproval(c, { tenantId, ...input }).then((row) => ({ id: row.id })),
+      ),
+    setApprovalMessage: (tenantId, id, channelId, messageTs) =>
+      withTenant(pool, tenantId, (c) => setApprovalMessage(c, id, channelId, messageTs)),
+    slackFor,
+    windowSeconds: config.DEPLOY_APPROVAL_WINDOW_SECONDS,
+    logger,
+  };
+
   logger.info({ queues: ['notification'] }, 'worker-notify listening');
   await pollLoop(sqs, urls.notification, logger, (m) =>
-    dispatch(m, s3, config.S3_RAW_PAYLOAD_BUCKET, notifyDeps, logger),
+    dispatch(m, s3, config.S3_RAW_PAYLOAD_BUCKET, notifyDeps, deployDeps, logger),
   );
 }
 
@@ -79,20 +95,27 @@ async function dispatch(
   s3: ReturnType<typeof createS3Client>,
   bucket: string,
   notifyDeps: NotifyDeps,
+  deployDeps: DeployRequestDeps,
   logger: Logger,
 ): Promise<number | undefined> {
   const envelope = parseEnvelope(message.envelope);
   const body = await loadBody(message, s3, bucket);
 
-  if (envelope.source === 'github') {
-    const payload = JSON.parse(body) as Record<string, unknown>;
-    const result = await handleNotification(envelope, payload, notifyDeps);
-    if (result.rateLimited) return result.rateLimited.retryAfterSeconds;
-    logger.info(
-      { request_id: envelope.request_id, type: envelope.type, ...summarize(result) },
-      'notification handled',
-    );
+  if (envelope.source !== 'github') return undefined;
+  const payload = JSON.parse(body) as Record<string, unknown>;
+
+  if (envelope.type.startsWith('deployment_protection_rule')) {
+    const result = await handleDeployRequest(envelope, payload, deployDeps);
+    logger.info({ request_id: envelope.request_id, ...result }, 'deploy request handled');
+    return undefined;
   }
+
+  const result = await handleNotification(envelope, payload, notifyDeps);
+  if (result.rateLimited) return result.rateLimited.retryAfterSeconds;
+  logger.info(
+    { request_id: envelope.request_id, type: envelope.type, ...summarize(result) },
+    'notification handled',
+  );
   return undefined;
 }
 

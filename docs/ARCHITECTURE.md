@@ -165,11 +165,15 @@ process idempotently in a worker, call the other platform's API under a rate lim
 
 ### Flow C: link unfurl
 
-1. Slack sends a `link_shared` event for a GitHub URL; the gateway enqueues it.
-2. `worker-unfurl` parses the URL, fetches the pull request, issue or commit as the linked user
-   (or the installation if unlinked and the repo is allowed), and calls `chat.unfurl` with a
-   compact card.
-3. Results are cached in Redis for a short time to absorb repeated pastes.
+1. Slack sends a `link_shared` event for a GitHub URL; the gateway enqueues it on the **interactive**
+   queue (it is Slack-inbound and user-facing — ADR 0010).
+2. `worker-actions` (the sole Slack-inbound consumer; the standalone `worker-unfurl` of the component
+   table is a deferred phase-6 split) parses the URL and fetches the pull request, issue or commit
+   **as the linked user**; an **unlinked** user gets **public** repos only, with a "connect GitHub"
+   prompt for private/not-found links — never the installation token (D-10, REVIEW S1-5). It then
+   calls `chat.unfurl` with a compact card.
+3. Results are cached for a short time to absorb repeated pastes (process-local now; Redis is the
+   multi-instance backing — phase 6).
 
 ### Flow D: deploy approval
 
@@ -179,10 +183,14 @@ process idempotently in a worker, call the other platform's API under a rate lim
    buttons, naming the requester, repository, ref and environment.
 3. An approver clicks; Flow B checks that the approver is in the approver group and is not the
    requester.
-4. The worker calls GitHub to approve or reject the deployment with a comment, writes the
-   `approval` record, and updates the Slack message.
-5. If nobody responds within the configured window, the request expires and the deployment is
-   rejected, with a Slack notice.
+4. The worker (`worker-actions`) calls GitHub to approve or reject the deployment with a comment,
+   using the **installation** token (a GitHub App reviews its own rule; the Slack approver's
+   identity is recorded by us and in the comment — ADR 0010, RESEARCH §10), writes the
+   `deploy_approval` record, and updates the Slack message. The decision is **claimed** before the
+   GitHub call so the review is sent at most once.
+5. If nobody responds within the configured window, the request **expires with a Slack notice** and
+   GitHub's gate is left to its own state — we do **not** auto-reject (D-11, REVIEW S2-5), since
+   GitHub documents no callback timeout.
 
 ### Flow E: install and link
 

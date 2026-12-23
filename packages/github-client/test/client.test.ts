@@ -3,9 +3,27 @@ import { generateKeyPairSync } from 'node:crypto';
 import {
   createGithubClient,
   GithubRateLimitedError,
+  GithubForbiddenError,
   type FetchLike,
   type MinimalResponse,
 } from '../src/client.js';
+
+function fakeFetchBodies(
+  responses: MinimalResponse[],
+): FetchLike & { calls: { url: string; method: string; body: unknown }[] } {
+  const calls: { url: string; method: string; body: unknown }[] = [];
+  const fn: FetchLike = (url, init) => {
+    calls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
+    return Promise.resolve(
+      responses.shift() ?? {
+        status: 200,
+        headers: { get: () => null },
+        json: () => Promise.resolve({}),
+      },
+    );
+  };
+  return Object.assign(fn, { calls });
+}
 
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -84,5 +102,48 @@ describe('github client', () => {
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(GithubRateLimitedError);
     expect((err as GithubRateLimitedError).retryAfterSeconds).toBe(30);
+  });
+});
+
+describe('reviewDeployment (custom deployment protection rule)', () => {
+  it('POSTs the review with the installation token and resolves on 204', async () => {
+    const fetch = fakeFetchBodies([
+      res(201, { token: 'ghs_x', expires_at: '2033-01-01T00:00:00Z' }),
+      res(204, {}),
+    ]);
+    const c = createGithubClient({ appId: '1', privateKeyPem: PEM, installationId: 42, fetch });
+    await c.reviewDeployment('acme/web', 99, {
+      environmentName: 'prod',
+      state: 'approved',
+      comment: 'ok by @u',
+    });
+    expect(fetch.calls[1]?.url).toBe(
+      'https://api.github.com/repos/acme/web/actions/runs/99/deployment_protection_rule',
+    );
+    expect(fetch.calls[1]?.method).toBe('POST');
+    expect(fetch.calls[1]?.body).toEqual({
+      environment_name: 'prod',
+      state: 'approved',
+      comment: 'ok by @u',
+    });
+  });
+
+  it('maps a 403 refusal to GithubForbiddenError with GitHub message', async () => {
+    const fetch = fakeFetchBodies([
+      res(201, { token: 'ghs_x', expires_at: '2033-01-01T00:00:00Z' }),
+      res(403, { message: 'Resource not accessible by integration' }),
+    ]);
+    const c = createGithubClient({ appId: '1', privateKeyPem: PEM, installationId: 42, fetch });
+    const err = await c
+      .reviewDeployment('acme/web', 99, {
+        environmentName: 'prod',
+        state: 'rejected',
+        comment: 'no',
+      })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GithubForbiddenError);
+    expect((err as GithubForbiddenError).githubMessage).toBe(
+      'Resource not accessible by integration',
+    );
   });
 });

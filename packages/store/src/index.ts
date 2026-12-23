@@ -8,4 +8,6 @@ export * from './subscriptions.js';
 export * from './thread-map.js';
 export * from './policy.js';
 export * from './audit.js';
+export * from './deploy.js';
+export * from './approver.js';
 export * from './vault.js';

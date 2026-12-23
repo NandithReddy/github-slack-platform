@@ -29,13 +29,36 @@ export class GithubRateLimitedError extends Error {
   }
 }
 
+/** GitHub refused a mutation (403/404/422/405/409) — surfaced to the user in plain words. */
+export class GithubForbiddenError extends Error {
+  constructor(
+    readonly status: number,
+    readonly githubMessage: string,
+  ) {
+    super(`github refused the action (${status}): ${githubMessage}`);
+    this.name = 'GithubForbiddenError';
+  }
+}
+
 export type ConditionalResult =
   | { status: 200; body: unknown; etag: string | null }
   | { status: 304 };
 
+export interface DeployReview {
+  environmentName: string;
+  state: 'approved' | 'rejected';
+  comment: string;
+}
+
 export interface GithubClient {
   /** Conditional GET of an absolute API URL or a `/`-path; returns 200+body+etag or 304. */
   conditionalGet(pathOrUrl: string, etag?: string): Promise<ConditionalResult>;
+  /**
+   * Approve or reject the App's own **custom deployment protection rule** for a workflow run
+   * (RESEARCH §10). Uses the installation token — a GitHub App reviews its own rule. `204` on
+   * success; a refusal (403/404/422) raises `GithubForbiddenError`.
+   */
+  reviewDeployment(repo: string, runId: number, review: DeployReview): Promise<void>;
 }
 
 const DEFAULT_BASE = 'https://api.github.com';
@@ -120,6 +143,38 @@ export function createGithubClient(opts: {
       if (isRateLimited(res)) throw new GithubRateLimitedError(rateLimitRetrySeconds(res, nowMs));
       if (res.status >= 400) throw new Error(`github GET failed: ${res.status}`);
       return { status: 200, body: await res.json(), etag: res.headers.get('etag') };
+    },
+
+    async reviewDeployment(repo, runId, review) {
+      const token = await installationToken();
+      const nowMs = now();
+      const res = await opts.fetch(
+        `${base}/repos/${repo}/actions/runs/${runId}/deployment_protection_rule`,
+        {
+          method: 'POST',
+          headers: {
+            accept: 'application/vnd.github+json',
+            authorization: `Bearer ${token}`,
+            'x-github-api-version': '2022-11-28',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            environment_name: review.environmentName,
+            state: review.state,
+            comment: review.comment,
+          }),
+        },
+      );
+      if (res.status >= 200 && res.status < 300) return;
+      if (isRateLimited(res)) throw new GithubRateLimitedError(rateLimitRetrySeconds(res, nowMs));
+      let message = `status ${res.status}`;
+      try {
+        const data = (await res.json()) as { message?: string };
+        if (data.message) message = data.message;
+      } catch {
+        /* keep the status-only message */
+      }
+      throw new GithubForbiddenError(res.status, message);
     },
   };
 }

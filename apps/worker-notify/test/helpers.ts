@@ -90,6 +90,9 @@ export function fakeSlack(behavior?: {
     openModal(): Promise<void> {
       return Promise.resolve();
     },
+    unfurl(): Promise<void> {
+      return Promise.resolve();
+    },
     joinConversation(channel): Promise<{ alreadyInChannel: boolean }> {
       behavior?.joinConversation?.(channel);
       client.joins.push(channel);

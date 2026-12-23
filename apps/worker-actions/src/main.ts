@@ -7,7 +7,7 @@ import {
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { loadConfig } from '@ghsp/config';
 import { createLogger, type Logger } from '@ghsp/observability';
-import { parseEnvelope } from '@ghsp/core';
+import { parseEnvelope, isDeployActionId } from '@ghsp/core';
 import { createSqsClient, resolveQueueUrls } from '@ghsp/queue';
 import {
   createS3Client,
@@ -21,15 +21,28 @@ import {
   createSubscription,
   deleteSubscription,
   listSubscriptions,
+  getApproval,
+  decideApproval,
+  reopenApproval,
+  listExpiredApprovals,
+  listApprovers,
   type Vault,
 } from '@ghsp/store';
 import { createSlackClient, type SlackClient } from '@ghsp/slack-client';
-import { createGithubUserActions } from '@ghsp/github-client';
+import {
+  createGithubUserActions,
+  createGithubReader,
+  createGithubClient,
+  type GithubClient,
+} from '@ghsp/github-client';
 import type { Pool } from 'pg';
 import { handleCommand, parseSlashCommand, type CommandDeps } from './command.js';
 import { handleInteraction, handleViewSubmission } from './interaction.js';
+import { handleDeployDecision, type DeployDeps } from './deploy.js';
+import { handleLinkShared, type UnfurlDeps, type CacheStore } from './unfurl.js';
+import { sweepExpiredApprovals, type SweepDeps } from './sweep.js';
 import type { ActionDeps } from './deps.js';
-import { obj, str } from './payload.js';
+import { obj, str, arr } from './payload.js';
 
 interface QueueMessage {
   envelope: unknown;
@@ -64,19 +77,69 @@ async function main(): Promise<void> {
   const resolveTenant = (teamId: string): Promise<string | undefined> =>
     findTenantBySlackTeam(pool, teamId).then((t) => t?.tenant_id);
 
+  const userTokenFor = (tenantId: string, slackUserId: string): Promise<string | undefined> =>
+    withTenant(pool, tenantId, (c) =>
+      c
+        .query<{
+          user_token_cipher: string;
+        }>(
+          'SELECT user_token_cipher FROM user_link WHERE tenant_id = $1 AND slack_user_id = $2 LIMIT 1',
+          [tenantId, slackUserId],
+        )
+        .then((r) => r.rows[0]),
+    ).then((row) => (row ? vault.decrypt(row.user_token_cipher) : undefined));
+
+  const userGithubLogin = (tenantId: string, slackUserId: string): Promise<string | undefined> =>
+    withTenant(pool, tenantId, (c) =>
+      c
+        .query<{
+          github_login: string | null;
+        }>(
+          'SELECT github_login FROM user_link WHERE tenant_id = $1 AND slack_user_id = $2 LIMIT 1',
+          [tenantId, slackUserId],
+        )
+        .then((r) => r.rows[0]?.github_login ?? undefined),
+    );
+
+  // Installation-token GitHub client per tenant, for the deploy review callback (App reviews its
+  // own rule). Credentials come from config; the installation id is the tenant's.
+  const ghAppCache = new Map<number, GithubClient>();
+  const reviewDeployment: DeployDeps['reviewDeployment'] = async (
+    tenantId,
+    repo,
+    runId,
+    review,
+  ) => {
+    if (!config.GITHUB_APP_ID || !config.GITHUB_APP_PRIVATE_KEY) {
+      throw new Error('GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are required for deploy approvals');
+    }
+    const installationId = await withTenant(pool, tenantId, (c) =>
+      c
+        .query<{
+          installation_id: string;
+        }>('SELECT installation_id FROM github_installation WHERE tenant_id = $1 LIMIT 1', [
+          tenantId,
+        ])
+        .then((r) => r.rows[0]?.installation_id),
+    );
+    if (!installationId) throw new Error(`no github installation for tenant ${tenantId}`);
+    const id = Number(installationId);
+    let client = ghAppCache.get(id);
+    if (!client) {
+      client = createGithubClient({
+        appId: config.GITHUB_APP_ID,
+        privateKeyPem: config.GITHUB_APP_PRIVATE_KEY,
+        installationId: id,
+        fetch: nodeFetch,
+      });
+      ghAppCache.set(id, client);
+    }
+    await client.reviewDeployment(repo, runId, review);
+  };
+
   const actionDeps: ActionDeps = {
     resolveTenant,
-    userTokenFor: (tenantId, slackUserId) =>
-      withTenant(pool, tenantId, (c) =>
-        c
-          .query<{
-            user_token_cipher: string;
-          }>(
-            'SELECT user_token_cipher FROM user_link WHERE tenant_id = $1 AND slack_user_id = $2 LIMIT 1',
-            [tenantId, slackUserId],
-          )
-          .then((r) => r.rows[0]),
-      ).then((row) => (row ? vault.decrypt(row.user_token_cipher) : undefined)),
+    userTokenFor,
     getPolicy: (tenantId) => withTenant(pool, tenantId, (c) => getPolicy(c, tenantId)),
     appendAudit: (tenantId, entry) =>
       withTenant(pool, tenantId, (c) => appendAudit(c, { tenantId, ...entry })),
@@ -105,10 +168,83 @@ async function main(): Promise<void> {
     logger,
   };
 
+  const deployDeps: DeployDeps = {
+    resolveTenant,
+    getApproval: (tenantId, id) => withTenant(pool, tenantId, (c) => getApproval(c, id)),
+    claimDecision: (tenantId, id, state, decidedBy) =>
+      withTenant(pool, tenantId, (c) => decideApproval(c, id, state, decidedBy, new Date())),
+    reopen: (tenantId, id) => withTenant(pool, tenantId, (c) => reopenApproval(c, id)),
+    listApprovers: (tenantId) => withTenant(pool, tenantId, (c) => listApprovers(c, tenantId)),
+    userGithubLogin,
+    reviewDeployment,
+    appendAudit: (tenantId, entry) =>
+      withTenant(pool, tenantId, (c) => appendAudit(c, { tenantId, ...entry })),
+    slackFor,
+    postResponse,
+    logger,
+  };
+
+  // Process-local TTL cache for unfurls. A shared Redis cache (REDIS_URL) is the multi-instance
+  // backing — a phase-6 swap behind this same CacheStore interface.
+  const cache = createMemoryCache();
+  const unfurlDeps: UnfurlDeps = {
+    resolveTenant,
+    userTokenFor,
+    readerFor: (token) => createGithubReader({ token, fetch: nodeFetch }),
+    slackFor,
+    cache,
+    logger,
+  };
+
+  const sweepDeps: SweepDeps = {
+    listExpired: (nowDate) => listExpiredApprovals(pool, nowDate),
+    markExpired: (tenantId, id, nowDate) =>
+      withTenant(pool, tenantId, (c) => decideApproval(c, id, 'expired', null, nowDate)).then(
+        (r) => r !== undefined,
+      ),
+    slackFor,
+    logger,
+  };
+  const sweepTimer = setInterval(() => {
+    void sweepExpiredApprovals(sweepDeps, new Date()).catch((err: unknown) =>
+      logger.error({ err }, 'deploy approval sweep failed'),
+    );
+  }, 60_000);
+  sweepTimer.unref();
+
   logger.info({ queues: ['interactive'] }, 'worker-actions listening');
   await pollLoop(sqs, urls.interactive, logger, (m) =>
-    dispatch(m, s3, config.S3_RAW_PAYLOAD_BUCKET, actionDeps, commandDeps, logger),
+    dispatch(
+      m,
+      s3,
+      config.S3_RAW_PAYLOAD_BUCKET,
+      actionDeps,
+      commandDeps,
+      deployDeps,
+      unfurlDeps,
+      logger,
+    ),
   );
+}
+
+/** A tiny in-process TTL cache implementing the unfurl `CacheStore`. */
+function createMemoryCache(): CacheStore {
+  const store = new Map<string, { value: string; expiresAtMs: number }>();
+  return {
+    get(key) {
+      const hit = store.get(key);
+      if (!hit) return Promise.resolve(undefined);
+      if (hit.expiresAtMs <= Date.now()) {
+        store.delete(key);
+        return Promise.resolve(undefined);
+      }
+      return Promise.resolve(hit.value);
+    },
+    set(key, value, ttlSeconds) {
+      store.set(key, { value, expiresAtMs: Date.now() + ttlSeconds * 1000 });
+      return Promise.resolve();
+    },
+  };
 }
 
 /** One message's work. Returns a requeue delay (seconds) when rate-limited, else `undefined`. */
@@ -118,6 +254,8 @@ async function dispatch(
   bucket: string,
   actionDeps: ActionDeps,
   commandDeps: CommandDeps,
+  deployDeps: DeployDeps,
+  unfurlDeps: UnfurlDeps,
   logger: Logger,
 ): Promise<number | undefined> {
   const envelope = parseEnvelope(message.envelope);
@@ -130,21 +268,42 @@ async function dispatch(
     return undefined;
   }
 
+  if (envelope.type === 'link_shared') {
+    const payload = JSON.parse(body) as Record<string, unknown>;
+    const result = await handleLinkShared(payload, unfurlDeps);
+    logger.info({ request_id: envelope.request_id, ...result }, 'link_shared handled');
+    return undefined;
+  }
+
   if (envelope.type === 'slack.interaction') {
     const raw = new URLSearchParams(body).get('payload');
     if (!raw) return undefined;
     const payload = JSON.parse(raw) as Record<string, unknown>;
     const type = str(obj(payload)?.['type']);
-    const result =
-      type === 'view_submission'
-        ? await handleViewSubmission(payload, actionDeps, envelope.request_id)
-        : type === 'block_actions'
-          ? await handleInteraction(payload, actionDeps, envelope.request_id)
-          : { outcome: 'ignored' as const };
-    logger.info(
-      { request_id: envelope.request_id, interaction: type, outcome: result.outcome },
-      'interaction handled',
-    );
+    if (type === 'view_submission') {
+      const result = await handleViewSubmission(payload, actionDeps, envelope.request_id);
+      logger.info(
+        { request_id: envelope.request_id, interaction: type, outcome: result.outcome },
+        'interaction handled',
+      );
+      return undefined;
+    }
+    if (type === 'block_actions') {
+      // A deploy approve/reject routes to the deploy pipeline; everything else to the actions one.
+      const actionId = str(obj(arr(payload['actions'])?.[0])?.['action_id']) ?? '';
+      const result = isDeployActionId(actionId)
+        ? await handleDeployDecision(payload, deployDeps, envelope.request_id)
+        : await handleInteraction(payload, actionDeps, envelope.request_id);
+      logger.info(
+        {
+          request_id: envelope.request_id,
+          interaction: type,
+          action: actionId,
+          outcome: result.outcome,
+        },
+        'interaction handled',
+      );
+    }
   }
   return undefined;
 }

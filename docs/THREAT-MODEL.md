@@ -85,6 +85,21 @@ moved from `worker-notify`) and the gateway's synchronous modal fast path. New a
 | T4 | **Tampering** via the modal round trip | The action target is altered between button and submission | Target travels in the button `value` / modal `private_metadata`, re-validated (`repo` shape, numeric ids) on decode; message `ts` is taken from the signed interaction payload, not the client-supplied value — ADR 0009 | Done + tested |
 | D5 | **DoS**/self-inflicted: `trigger_id` fast path on the request path | A slow `views.open` ties up the gateway inside the 3-second budget | Exactly **one** Slack call on the request path, then ack; failure is logged and still acked; everything else stays ack-first — ADR 0009 (S1-1) | Done (watch latency) |
 
+## Phase 5 — unfurl and deploy approvals
+
+Scope added: link unfurling (Flow C, in `worker-actions`) and the deploy-approval gate (Flow D:
+request posting in `worker-notify`, approve/reject in `worker-actions`). New assets: unfurled GitHub
+content shown in Slack, the `deploy_approval` records, the `approver` list, and the installation
+token used for the review callback. Date: 2026-12-22.
+
+| # | Threat | Vector | Mitigation (phase 5) | Status |
+| --- | --- | --- | --- | --- |
+| I8 | **Information disclosure** of private GitHub content via unfurl (S1-5) | Unfurling an unlinked user's private link via the installation token shows data they may lack access to | Linked user → their own token (their visibility); unlinked → **public only**, private/404 → ephemeral connect prompt, **never** the installation token (D-10) — ADR 0010 | Done + tested |
+| E7 | **Elevation**: approving a deploy without authority | A non-approver, or the requester, approves a gated deployment | Fail-closed per-tenant/per-environment `approver` list; requester blocked (SoD); unlinked blocked; approval runs as the approver's identity (recorded) — ADR 0010 | Done + tested |
+| R3 | **Repudiation**: no record of a deploy decision | A gate is approved/rejected with no attributable trail | Append-only `audit_log` row per attempt (`deploy_approved`/`deploy_rejected`, allowed/refused/error, actor, target, request_id) — ADR 0010 | Done + tested |
+| T5 | **Tampering**: forged or replayed approval action | A crafted `block_actions` value drives a decision, or a double-click sends the review twice | Slack signature verified at the gateway; the button carries only an opaque `approvalId` (repo/run/env read from the row); claim-before-review makes the GitHub call at-most-once, rolled back on failure — ADR 0010 | Done + tested |
+| D6 | **DoS**/state divergence from a timeout fight (S2-5) | A local auto-reject on timeout races GitHub's own gate state | Hold + expire with **notice**, never auto-reject; GitHub keeps its own gate state (D-11, RESEARCH §10) — ADR 0010 | Done + tested |
+
 ## Residual / follow-ups
 
 - **Per-tenant fairness and rate limiting** (REVIEW S2-1), **coalescing** of rapid events, and the
@@ -105,4 +120,10 @@ moved from `worker-notify`) and the gateway's synchronous modal fast path. New a
   correct, so the window is cosmetic.
 - **Modal fast-path latency** (S1-1): the gateway's synchronous `views.open` must stay a single
   call inside the 3-second budget; measured in validation, revisit if a token fetch slows it.
+- **Unfurl cache is process-local** (ADR 0010): multi-instance de-duplication needs the Redis-backed
+  `CacheStore`; a trivial swap, deferred to phase 6.
+- **Approval expiry is a periodic in-worker sweep** (ADR 0010): a durable scheduler replaces it in
+  phase 6; a worker outage pauses expiry (the record and GitHub gate are unaffected).
+- **Deploy requester identity** depends on the approver being GitHub-linked to enforce SoD; an
+  unlinked clicker is blocked outright, so SoD cannot be bypassed by not linking.
 - **TLS, WAF, network isolation**: deployment concerns (ARCHITECTURE §10), out of local scope.

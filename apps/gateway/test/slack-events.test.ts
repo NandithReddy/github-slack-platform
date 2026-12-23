@@ -20,14 +20,14 @@ describe('handleSlackEvents', () => {
     expect(enqueued).toHaveLength(0);
   });
 
-  it('enqueues an event_callback on the notification queue', async () => {
+  it('enqueues a non-unfurl event_callback on the notification queue', async () => {
     const { deps, enqueued } = makeHarness({ now: () => NOW });
     const body = Buffer.from(
       JSON.stringify({
         type: 'event_callback',
         event_id: 'Ev1',
         team_id: 'T1',
-        event: { type: 'link_shared' },
+        event: { type: 'app_mention' },
       }),
     );
     const res = await handleSlackEvents(req(body, slackJsonHeaders(body, TS)), deps);
@@ -35,8 +35,25 @@ describe('handleSlackEvents', () => {
     expect(res.status).toBe(200);
     expect(enqueued).toHaveLength(1);
     expect(enqueued[0]?.priority).toBe('notification');
-    expect(enqueued[0]?.envelope.type).toBe('link_shared');
+    expect(enqueued[0]?.envelope.type).toBe('app_mention');
     expect(enqueued[0]?.envelope.resource_key).toBe('slack:T1');
+  });
+
+  it('routes link_shared to the interactive queue (unfurl, worker-actions)', async () => {
+    const { deps, enqueued } = makeHarness({ now: () => NOW });
+    const body = Buffer.from(
+      JSON.stringify({
+        type: 'event_callback',
+        event_id: 'Ev1b',
+        team_id: 'T1',
+        event: { type: 'link_shared' },
+      }),
+    );
+    const res = await handleSlackEvents(req(body, slackJsonHeaders(body, TS)), deps);
+
+    expect(res.status).toBe(200);
+    expect(enqueued[0]?.priority).toBe('interactive');
+    expect(enqueued[0]?.envelope.type).toBe('link_shared');
   });
 
   it('rejects an expired timestamp without enqueueing', async () => {

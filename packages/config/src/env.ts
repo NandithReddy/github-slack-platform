@@ -54,6 +54,9 @@ export const EnvSchema = z.object({
   ADMIN_API_TOKEN: z.string().optional(),
   SLACK_INSTALL_SCOPES: z.string().default('commands,chat:write,links:read,links:write'),
   KMS_TOKEN_KEY_ID: z.string().min(1).default('alias/ghsp-tenant'),
+
+  // Deploy approvals (phase 5): how long a gate waits before we expire it (hold + notice, D-11).
+  DEPLOY_APPROVAL_WINDOW_SECONDS: z.coerce.number().int().positive().default(3600),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

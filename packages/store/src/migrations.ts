@@ -152,9 +152,57 @@ ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS request_id text;
 ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS outcome text;
 `;
 
+// Phase 5: deploy-approval gate records and the per-tenant approver list (separation of duties).
+const DEPLOY_APPROVALS = `
+CREATE TABLE IF NOT EXISTS deploy_approval (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id       uuid NOT NULL REFERENCES tenant(tenant_id) ON DELETE CASCADE,
+  repo            text NOT NULL,
+  run_id          bigint NOT NULL,
+  environment     text NOT NULL,
+  callback_url    text NOT NULL,
+  requester_login text,
+  channel_id      text,
+  message_ts      text,
+  state           text NOT NULL DEFAULT 'pending',
+  decided_by      text,
+  decided_at      timestamptz,
+  expires_at      timestamptz NOT NULL,
+  created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS deploy_approval_pending
+  ON deploy_approval (state, expires_at) WHERE state = 'pending';
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON deploy_approval TO ghsp_app;
+
+ALTER TABLE deploy_approval ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS deploy_approval_isolation ON deploy_approval;
+CREATE POLICY deploy_approval_isolation ON deploy_approval
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+
+-- Per-tenant approver list. environment = '' means "all environments".
+CREATE TABLE IF NOT EXISTS approver (
+  tenant_id     uuid NOT NULL REFERENCES tenant(tenant_id) ON DELETE CASCADE,
+  environment   text NOT NULL DEFAULT '',
+  slack_user_id text NOT NULL,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, environment, slack_user_id)
+);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON approver TO ghsp_app;
+
+ALTER TABLE approver ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS approver_isolation ON approver;
+CREATE POLICY approver_isolation ON approver
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { id: '0001_core_tables', sql: CORE_TABLES },
   { id: '0002_rls', sql: RLS },
   { id: '0003_subscriptions', sql: SUBSCRIPTIONS },
   { id: '0004_policy_and_audit', sql: POLICY_AND_AUDIT },
+  { id: '0005_deploy_approvals', sql: DEPLOY_APPROVALS },
 ];

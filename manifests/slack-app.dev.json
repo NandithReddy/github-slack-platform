@@ -1,5 +1,5 @@
 {
-  "_comment": "Dev Slack app manifest. Create the app manually at https://api.slack.com/apps (Create New App > From a manifest) in your own workspace. Scopes follow ARCHITECTURE.md §6; channels:join self-joins public channels and chat:write.public posts to un-joined public channels (RESEARCH §9, REVIEW S2-4); private channels still need a manual /invite. Replace REQUEST_URL_BASE with your tunnel URL. Do NOT commit secrets.",
+  "_comment": "Dev Slack app manifest. Create the app manually at https://api.slack.com/apps (Create New App > From a manifest) in your own workspace. Scopes follow ARCHITECTURE.md §6; channels:join self-joins public channels and chat:write.public posts to un-joined public channels (RESEARCH §9, REVIEW S2-4); private channels still need a manual /invite. Phase 5 unfurling (link_shared) needs github.com registered under Features > Event Subscriptions > App Unfurl Domains — the manifest schema cannot express unfurl domains, so add it in the UI after import. Replace REQUEST_URL_BASE with your tunnel URL. Do NOT commit secrets.",
   "display_information": {
     "name": "GitHub (dev)",
     "description": "GitHub notifications and actions in Slack (dev)",

@@ -28,6 +28,7 @@ export interface FakeSlack extends SlackClient {
   ephemerals: { channel: string; user: string; text: string }[];
   joins: string[];
   responses: { url: string; text: string }[];
+  unfurls: { channel: string; ts: string; urls: string[] }[];
 }
 
 /** A programmable Slack client that records calls; `behavior` can throw per method before recording. */
@@ -43,6 +44,7 @@ export function fakeSlack(behavior?: {
     ephemerals: [],
     joins: [],
     responses: [],
+    unfurls: [],
     postMessage(input): Promise<PostResult> {
       client.posts.push({ channel: input.channel, text: input.text, threadTs: input.threadTs });
       seq += 1;
@@ -64,6 +66,10 @@ export function fakeSlack(behavior?: {
       return Promise.resolve({ alreadyInChannel: false });
     },
     openModal(): Promise<void> {
+      return Promise.resolve();
+    },
+    unfurl(channel, ts, unfurls): Promise<void> {
+      client.unfurls.push({ channel, ts, urls: Object.keys(unfurls) });
       return Promise.resolve();
     },
     replyViaResponseUrl(url, input: { text: string; blocks?: Blocks }): Promise<void> {

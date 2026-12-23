@@ -82,6 +82,8 @@ export interface SlackClient {
   joinConversation(channel: string): Promise<{ alreadyInChannel: boolean }>;
   /** Open a modal with a `trigger_id` (views.open). Used on the gateway's S1-1 fast path. */
   openModal(triggerId: string, view: Record<string, unknown>): Promise<void>;
+  /** Unfurl GitHub links (chat.unfurl): a map of URL → Block Kit blocks for that link. */
+  unfurl(channel: string, ts: string, unfurls: Record<string, Blocks>): Promise<void>;
   /** Reply to a slash-command / interaction via its `response_url` (no bot token needed). */
   replyViaResponseUrl(
     responseUrl: string,
@@ -162,6 +164,13 @@ export function createSlackClient(opts: {
 
     async openModal(triggerId, view) {
       await call('views.open', { trigger_id: triggerId, view });
+    },
+
+    async unfurl(channel, ts, unfurls) {
+      // chat.unfurl takes `unfurls` as a JSON-encoded map of URL → { blocks }.
+      const map: Record<string, { blocks: Blocks }> = {};
+      for (const [url, blocks] of Object.entries(unfurls)) map[url] = { blocks };
+      await call('chat.unfurl', { channel, ts, unfurls: JSON.stringify(map) });
     },
 
     async replyViaResponseUrl(responseUrl, input) {

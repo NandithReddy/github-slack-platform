@@ -1,4 +1,4 @@
-import type { FetchLike } from './client.js';
+import { GithubForbiddenError, type FetchLike } from './client.js';
 
 /**
  * GitHub actions performed **as the linked user** (ADR 0009, ARCHITECTURE §6): the Slack user's
@@ -6,17 +6,6 @@ import type { FetchLike } from './client.js';
  * Tokens are treated as opaque (RESEARCH §6). Non-idempotent actions (merge) are never auto-retried
  * by callers (ARCHITECTURE §4 Flow B).
  */
-
-/** GitHub refused the action (403/404/422/405/409) — surfaced to the user in plain words. */
-export class GithubForbiddenError extends Error {
-  constructor(
-    readonly status: number,
-    readonly githubMessage: string,
-  ) {
-    super(`github refused the action (${status}): ${githubMessage}`);
-    this.name = 'GithubForbiddenError';
-  }
-}
 
 export type MergeMethod = 'merge' | 'squash' | 'rebase';
 
